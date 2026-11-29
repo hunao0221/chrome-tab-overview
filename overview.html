@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>页间</title>
+  <link rel="icon" href="icon-32.png">
+  <link rel="stylesheet" href="overview.css">
+  <script type="module" src="overview.js"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="identity">
+      <img src="icon-48.png" width="26" height="26" alt="">
+      <div>
+        <h1>页间</h1>
+        <p id="count">正在读取标签页…</p>
+      </div>
+    </div>
+    <div class="search">
+      <label class="search-field">
+        <span class="search-icon" aria-hidden="true"></span>
+        <input type="search" id="search" aria-label="搜索标签页" placeholder="标题或网址" autocomplete="off" spellcheck="false" autofocus>
+      </label>
+      <button id="recent-tab" type="button" disabled title="先在 Chrome 里切换一次标签页"><kbd aria-hidden="true">↵</kbd><span>上个标签</span></button>
+    </div>
+    <div class="actions">
+      <button id="open-settings" class="icon-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings" aria-expanded="false" title="设置">⚙︎</button>
+      <button id="close" class="icon-button" type="button" aria-label="关闭总览" title="关闭总览">×</button>
+    </div>
+  </header>
+  <section id="bulk-actions" aria-label="批量操作" hidden>
+    <div class="bulk-summary" role="status">
+      <strong id="bulk-count"></strong>
+      <span id="bulk-detail" hidden></span>
+    </div>
+    <div class="bulk-buttons">
+      <button id="clear-selection" class="control-button" type="button">取消选择</button>
+      <button id="move-selected" class="control-button" type="button" aria-haspopup="dialog">移动…</button>
+      <button id="group-selected" class="control-button" type="button" aria-haspopup="dialog">分组…</button>
+      <button id="close-selected" class="control-button" type="button"></button>
+    </div>
+  </section>
+  <div id="overview-notice">
+    <aside id="notice" hidden>
+      <p id="status" role="status" aria-live="polite"></p>
+      <div class="notice-actions">
+        <button id="approve" class="control-button" type="button" hidden>授权并生成</button>
+        <button id="dismiss" class="control-button" type="button" hidden>取消</button>
+      </div>
+    </aside>
+  </div>
+  <section id="duplicates-tools" aria-labelledby="duplicates-title" hidden>
+    <button id="leave-duplicates" class="duplicate-back" type="button">← 返回总览</button>
+    <h2 id="duplicates-title">重复标签页</h2>
+    <button id="select-duplicates" class="control-button" type="button">选择建议关闭项</button>
+  </section>
+  <main id="groups" aria-label="已打开的标签页"></main>
+  <p id="empty" hidden></p>
+  <div id="close-toast" hidden>
+    <span id="close-message" role="status" aria-live="polite"></span>
+    <button id="enable-restore" type="button" title="授权 Chrome 恢复标签页及其浏览记录" hidden>启用完整恢复</button>
+    <button id="undo-close" type="button" hidden>撤销</button>
+  </div>
+  <footer><span><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> <span id="escape-action">关闭</span></span></footer>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <header class="settings-header">
+      <h2 id="settings-title">设置</h2>
+      <button id="close-settings" class="icon-button" type="button" aria-label="关闭设置" title="关闭设置">×</button>
+    </header>
+    <div class="settings-body">
+      <div class="settings-list">
+        <div class="setting-row">
+          <div>
+            <h3>背景色</h3>
+            <p id="background-help">跟随 Chrome 深浅模式，使用默认配色。</p>
+          </div>
+          <div class="background-controls">
+            <button id="reset-background" class="control-button" type="button" aria-describedby="background-help" disabled>恢复默认</button>
+            <input id="background-color" type="color" value="#6879bd" aria-label="自定义背景色" aria-describedby="background-help" title="自定义背景色" disabled>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <h3 id="group-sites-label">按网站分组</h3>
+            <p id="group-sites-help">将尚未分组的同网站标签合在一起显示。</p>
+          </div>
+          <button id="group-sites" class="setting-switch" type="button" role="switch" aria-checked="false" aria-labelledby="group-sites-label" aria-describedby="group-sites-help" disabled></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <h3 id="auto-label">自动缩略图</h3>
+            <p id="auto-help">浏览时更新当前标签页的预览。</p>
+          </div>
+          <button id="auto" class="setting-switch" type="button" role="switch" aria-checked="false" aria-labelledby="auto-label" aria-describedby="auto-help" disabled></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <h3>批量生成缩略图</h3>
+            <p id="generate-help">逐页补拍预览，会短暂切换标签页。</p>
+          </div>
+          <button id="generate" class="control-button" type="button" aria-describedby="generate-help" disabled>批量生成</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <h3>重复标签页</h3>
+            <p id="duplicates-help">按完整网址查找重复网页。</p>
+          </div>
+          <button id="find-duplicates" class="control-button" type="button" aria-describedby="duplicates-help">查找重复</button>
+        </div>
+      </div>
+      <div id="settings-notice"></div>
+    </div>
+  </dialog>
+  <dialog id="move-dialog" class="action-dialog" aria-labelledby="move-title">
+    <form id="move-form" class="action-form">
+      <h2 id="move-title">移动标签页</h2>
+      <label for="move-destination">目标窗口</label>
+      <select id="move-destination" autofocus></select>
+      <div class="action-buttons">
+        <button id="cancel-move" class="control-button" type="button">取消</button>
+        <button id="confirm-move" class="control-button" type="submit">移动</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="group-dialog" class="action-dialog" aria-labelledby="group-title">
+    <form id="group-form" class="action-form">
+      <h2 id="group-title">Chrome 标签组</h2>
+      <label for="group-destination">目标标签组</label>
+      <select id="group-destination" autofocus></select>
+      <div id="new-group-fields">
+        <label for="group-window">目标窗口</label>
+        <select id="group-window"></select>
+        <div class="group-fields-row">
+          <div>
+            <label for="group-name">组名</label>
+            <input id="group-name" type="text" placeholder="未命名标签组">
+          </div>
+          <div>
+            <label for="group-color">颜色</label>
+            <select id="group-color"></select>
+          </div>
+        </div>
+      </div>
+      <div class="group-footer">
+        <p id="group-summary" role="status"></p>
+        <details id="group-crossing" hidden>
+          <summary>查看跨窗口标签</summary>
+          <ul id="group-crossing-list"></ul>
+        </details>
+        <div class="action-buttons">
+          <button id="cancel-group" class="control-button" type="button">取消</button>
+          <button id="confirm-group" class="control-button" type="submit">加入</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
