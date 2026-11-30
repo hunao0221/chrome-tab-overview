@@ -77,6 +77,7 @@ const panelLayoutPreference = 'panelLayout';
 const defaultBackgroundColor = backgroundColor.value;
 const previousTabUnavailable = '先在 Chrome 里切换一次标签页，再打开页间按回车。';
 const tabKey = (id) => `tab:${id}`;
+const windowKey = (id) => `window:${id}`;
 const siteKey = (windowId, site) => `site:${windowId}:${site}`;
 const groupKey = (id) => `group:${id}`;
 
@@ -94,6 +95,7 @@ const params = new URLSearchParams(location.search);
 const panelMode = params.has('panel') || !await new Promise((resolve) => chrome.tabs.getCurrent(resolve));
 let sourceWindow = Number(params.get('source')) || (panelMode ? (await chrome.windows.getCurrent()).id : 0);
 const panelLayoutButton = document.querySelector('#panel-layout');
+const panelWindowExpansion = new Map();
 const expandedPanelGroups = new Set();
 document.body.classList.toggle('panel-mode', panelMode);
 document.body.classList.toggle('panel-list', panelMode);
@@ -249,7 +251,7 @@ function describeTile(tile) {
   if (!tile.classList.contains('site-group') || !key.startsWith('site:')) return undefined;
   const [windowId, site] = key.slice(5).split(/:(.+)/);
   const win = windows.find(({ id }) => id === Number(windowId));
-  const tabs = win?.tabs.filter((tab) => !hasNativeGroup(tab) && siteFor(tab) === site) ?? [];
+  const tabs = win?.tabs.filter((tab) => groupableSite(tab) === site) ?? [];
   return tabs.length ? { type: 'site', tabs } : undefined;
 }
 
@@ -444,8 +446,8 @@ function applyWindows(currentWindows, currentGroups) {
       return win.id === previous.id && win.tabs.length === previous.tabs.length && win.tabs.every((tab, i) => {
         const before = previous.tabs[i];
         return tab.id === before.id && tab.title === before.title && tab.url === before.url && tab.active === before.active &&
-          tab.groupId === before.groupId &&
-          (!duplicatesView || (tab.pinned === before.pinned && tab.audible === before.audible));
+          tab.groupId === before.groupId && (!(panelMode || duplicatesView) || tab.pinned === before.pinned) &&
+          (!duplicatesView || tab.audible === before.audible);
       });
     });
   windows = next;
@@ -476,6 +478,10 @@ function siteFor(tab) {
 
 function hasNativeGroup(tab) {
   return Number.isInteger(tab.groupId) && tab.groupId >= 0;
+}
+
+function groupableSite(tab) {
+  return hasNativeGroup(tab) || (panelMode && tab.windowId === sourceWindow && tab.pinned) ? '' : siteFor(tab);
 }
 
 function nativeGroupTitle(group) {
@@ -579,7 +585,8 @@ function addCard(tab, grid, windowLabel, note) {
   const domain = domainFor(tab);
   const title = tab.title || domain;
   const group = hasNativeGroup(tab) ? nativeGroups.get(tab.groupId) : undefined;
-  const signature = JSON.stringify([title, domain, windowLabel, note, tab.url, tab.active,
+  const isCurrent = tab.active && (!panelMode || tab.windowId === sourceWindow);
+  const signature = JSON.stringify([title, domain, windowLabel, note, tab.url, isCurrent,
     group && [nativeGroupTitle(group), group.color]]);
   const cached = cardCache.get(`${tab.id}:${Boolean(windowLabel)}`);
   if (cached?.signature === signature) {
@@ -600,7 +607,7 @@ function addCard(tab, grid, windowLabel, note) {
   button.dataset.tabId = tab.id;
   button.dataset.itemKey = tabKey(tab.id);
   button.title = title;
-  if (panelMode && tab.active) button.setAttribute('aria-current', 'true');
+  if (panelMode && isCurrent) button.setAttribute('aria-current', 'true');
   const checkbox = element('input', 'tab-select');
   checkbox.type = 'checkbox';
   checkbox.dataset.tabId = tab.id;
@@ -625,7 +632,7 @@ function addCard(tab, grid, windowLabel, note) {
     label.dataset.groupColor = group.color ?? 'grey';
     subtitle.append(' · ', label);
   }
-  if (tab.active) subtitle.append(element('span', 'marker', ' · 当前标签页'));
+  if (isCurrent) subtitle.append(element('span', 'marker', ' · 当前标签页'));
   if (windowLabel) subtitle.title = subtitle.textContent;
   const heading = element('span', 'tab-title', title);
   heading.title = title;
@@ -769,7 +776,7 @@ function addGroupCard(entry, grid) {
   const group = nativeGroups.get(groupId);
   const title = native ? nativeGroupTitle(group) : site;
   const isProject = native && projectGroupKeys.has(groupId);
-  const containsActive = tabs.some((tab) => tab.active);
+  const containsActive = (!panelMode || windowId === sourceWindow) && tabs.some((tab) => tab.active);
   const button = element('button', native ? 'tile native-group' : 'tile site-group');
   button.type = 'button';
   button.draggable = true;
@@ -833,7 +840,7 @@ function addWindowGrid(win, tabs, grouped, grid) {
   const entries = [];
   const byKey = new Map();
   for (const tab of tabs) {
-    const site = grouped && !hasNativeGroup(tab) ? siteFor(tab) : '';
+    const site = grouped ? groupableSite(tab) : '';
     const groupId = hasNativeGroup(tab) ? tab.groupId : undefined;
     const key = groupId !== undefined ? groupKey(groupId) : site ? siteKey(win.id, site) : undefined;
     const members = byKey.get(key);
@@ -849,6 +856,77 @@ function addWindowGrid(win, tabs, grouped, grid) {
     if (entry.groupId !== undefined || entry.tabs.length > 1) addGroupCard(entry, grid);
     else addCard(entry.tabs[0], grid);
   }
+}
+
+function locateCurrentTab(win) {
+  const tab = win.tabs.find(({ active }) => active);
+  if (!tab) return;
+  panelWindowExpansion.set(win.id, true);
+  if (hasNativeGroup(tab)) {
+    expandedPanelGroups.add(groupKey(tab.groupId));
+  } else if (groupingEnabled) {
+    const site = groupableSite(tab);
+    if (site && win.tabs.some((other) => other.id !== tab.id && groupableSite(other) === site)) {
+      expandedPanelGroups.add(siteKey(win.id, site));
+    }
+  }
+  render(tabKey(tab.id));
+}
+
+function addPanelWindow(win, index, section) {
+  const current = win.id === sourceWindow;
+  const expanded = panelWindowExpansion.get(win.id) ?? current;
+  const header = element('div', 'window-header panel-window-header');
+  const title = element('h2');
+  const toggle = element('button', 'panel-window-toggle');
+  const key = windowKey(win.id);
+  const content = element('div', 'panel-window-tabs');
+  content.id = `panel-window-tabs-${win.id}`;
+  content.hidden = !expanded;
+  toggle.type = 'button';
+  toggle.dataset.itemKey = key;
+  toggle.setAttribute('aria-expanded', String(expanded));
+  toggle.setAttribute('aria-controls', content.id);
+  const chevron = element('span', 'panel-window-chevron');
+  chevron.setAttribute('aria-hidden', 'true');
+  toggle.append(chevron, element('span', '', windowLabel(win, index)),
+    element('span', 'panel-window-count', `${win.tabs.length} 个标签页`));
+  toggle.addEventListener('click', () => {
+    panelWindowExpansion.set(win.id, !expanded);
+    render();
+  });
+  navigation.set(key, { button: toggle });
+  title.append(toggle);
+  header.append(title);
+  if (current) {
+    section.classList.add('panel-current-window');
+    const locate = element('button', 'icon-button');
+    locate.id = 'locate-current-tab';
+    locate.type = 'button';
+    locate.dataset.icon = 'locate';
+    locate.title = '定位当前页';
+    locate.setAttribute('aria-label', locate.title);
+    locate.disabled = !win.tabs.some(({ active }) => active);
+    const icon = element('span', 'toolbar-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    locate.append(icon);
+    locate.addEventListener('click', () => locateCurrentTab(win));
+    header.append(locate);
+  }
+  section.append(header, content);
+  if (!expanded) return;
+
+  const pinned = current ? win.tabs.filter((tab) => tab.pinned) : [];
+  if (pinned.length) {
+    const pinnedSection = element('section', 'panel-pinned-tabs');
+    const pinnedGrid = element('div', 'grid');
+    for (const tab of pinned) addCard(tab, pinnedGrid);
+    pinnedSection.append(element('h3', '', '已固定'), pinnedGrid);
+    content.append(pinnedSection);
+  }
+  const grid = element('div', 'grid');
+  addWindowGrid(win, pinned.length ? win.tabs.filter((tab) => !tab.pinned) : win.tabs, groupingEnabled, grid);
+  content.append(grid);
 }
 
 function normalizeSearch(text) {
@@ -977,7 +1055,7 @@ function updateRecentControl(show) {
   }
 }
 
-function render(focusKey, scrollTop) {
+function render(focusKey, scrollTop = panelMode ? window.scrollY : undefined) {
   if (!hasReadTabs) return;
   renderStamp++;
   const focused = document.activeElement;
@@ -1006,6 +1084,11 @@ function render(focusKey, scrollTop) {
   for (const [index, win] of (duplicatesView || query ? [] : windows).entries()) {
     const section = element('section', 'window');
     section.dataset.windowId = win.id;
+    fragment.append(section);
+    if (panelMode) {
+      addPanelWindow(win, index, section);
+      continue;
+    }
     const header = element('div', 'window-header');
     header.append(element('h2', '', windowLabel(win, index)), element('span', '', `${win.tabs.length} 个标签页`));
     const grid = element('div', 'grid');
@@ -1028,7 +1111,6 @@ function render(focusKey, scrollTop) {
       addWindowGrid(win, win.tabs, groupingEnabled, grid);
       section.append(grid);
     }
-    fragment.append(section);
   }
 
   groups.replaceChildren(fragment);
@@ -1049,6 +1131,8 @@ function render(focusKey, scrollTop) {
   if (scrollTop !== undefined) window.scrollTo({ top: scrollTop });
   if (navigation.has(focusKey)) {
     select(focusKey);
+  } else if (focused?.id === 'locate-current-tab') {
+    document.getElementById(focused.id)?.focus({ preventScroll: true });
   } else if (focusedBack && backButton) {
     backButton.focus({ preventScroll: true });
   } else if (focusedItem) {

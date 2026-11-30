@@ -231,6 +231,24 @@ button:disabled { cursor: default; opacity: .55; }
   border-width: 0 0 var(--stroke) var(--stroke);
   transform: rotate(45deg);
 }
+[data-icon="locate"] .toolbar-icon {
+  background: radial-gradient(circle, currentColor 1.5px, transparent 1.5px);
+}
+[data-icon="locate"] .toolbar-icon::before {
+  content: '';
+  inset: 3px;
+  border: var(--stroke) solid;
+  border-radius: 50%;
+}
+[data-icon="locate"] .toolbar-icon::after {
+  content: '';
+  inset: 0;
+  background:
+    linear-gradient(currentColor, currentColor) top center / var(--stroke) 4px no-repeat,
+    linear-gradient(currentColor, currentColor) bottom center / var(--stroke) 4px no-repeat,
+    linear-gradient(currentColor, currentColor) center left / 4px var(--stroke) no-repeat,
+    linear-gradient(currentColor, currentColor) center right / 4px var(--stroke) no-repeat;
+}
 
 #settings {
   width: min(520px, calc(100% - 32px));
@@ -609,7 +627,7 @@ body.dragging-active #new-window-drop { pointer-events: auto; }
   opacity: .78;
 }
 .search-results .window-header h2::before { display: none; }
-.window-header span { margin-left: auto; color: var(--muted); font-size: 11.5px; }
+.window-header > span { margin-left: auto; color: var(--muted); font-size: 11.5px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 188px), 1fr)); gap: 14px; }
 .card { position: relative; min-width: 0; }
 body[data-large] .card { content-visibility: auto; contain-intrinsic-size: auto 210px; }
@@ -883,7 +901,59 @@ kbd { padding: 1px 4px; border: 1px solid var(--line); border-radius: 5px; backg
 body.panel-mode .toolbar { --toolbar-gutter: 12px; }
 body.panel-mode #groups { padding-top: 10px; }
 body.panel-mode .grid { grid-template-columns: minmax(0, 1fr); gap: 7px; }
-body.panel-mode .window + .window { margin-top: 20px; }
+body.panel-mode .window + .window { margin-top: 8px; }
+body.panel-mode .panel-window-header { gap: 5px; margin-bottom: 6px; padding-inline: 0; }
+body.panel-mode .panel-window-header:has([aria-expanded="false"]) { margin-bottom: 0; }
+.panel-window-header h2 { flex: 1; min-width: 0; }
+.panel-window-header h2::before { display: none; }
+.panel-window-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  text-align: start;
+}
+.panel-window-toggle[aria-expanded="false"] { border-color: var(--line); background: var(--panel); }
+.panel-window-toggle:hover, .panel-window-header.drop-target { border-radius: 8px; background: var(--accent-surface); }
+.panel-window-toggle.is-selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.panel-window-chevron {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline: 2px;
+  border: solid var(--muted);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+.panel-window-toggle[aria-expanded="true"] .panel-window-chevron { transform: translateY(-1px) rotate(135deg); }
+.panel-window-count { margin-inline-start: auto; color: var(--muted); font-size: 11.5px; font-weight: 400; }
+#locate-current-tab {
+  width: 28px;
+  height: 28px;
+  border-color: var(--line);
+  border-radius: 8px;
+}
+:root:has(.panel-current-window) { scroll-padding-block-start: calc(var(--toolbar-height) + 40px); }
+body:not([data-bulk-selection]) .panel-current-window > .panel-window-header {
+  position: sticky;
+  top: var(--toolbar-height);
+  z-index: 1;
+  background: var(--page);
+}
+.panel-pinned-tabs { margin-bottom: 8px; }
+.panel-pinned-tabs h3 {
+  margin: 0 0 3px;
+  padding-inline: 9px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+}
 body.panel-mode .tile { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; border-radius: 12px; }
 body.panel-mode .tile > .preview, body.panel-mode .site-mosaic { margin: 7px 0 7px 7px; border-radius: 8px; aspect-ratio: 16 / 11; }
 body.panel-mode .tile .details { padding: 8px 30px 8px 10px; gap: 2px; }
@@ -910,7 +980,6 @@ body.panel-mode :is(.tab-open[aria-current="true"], .panel-group > .contains-act
 
 body.panel-list .grid { gap: 3px; }
 body.panel-list .window-header { margin-bottom: 6px; }
-body.panel-list .window + .window { margin-top: 16px; }
 body.panel-list .tile {
   display: flex;
   height: auto;

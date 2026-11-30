@@ -109,7 +109,7 @@ async function runTests({ context, id, evaluate, base }) {
     const rect = b.getBoundingClientRect();
     const point = { clientX: rect.left + rect.width * x, clientY: rect.top + rect.height * y };
     b.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer, ...point }));
-    const destination = b.closest('.card') ?? b;
+    const destination = b.closest('.card, .panel-window-header') ?? b;
     const before = destination.classList.contains('drop-before');
     const after = destination.classList.contains('drop-after');
     const outline = destination.classList.contains('drop-target');
@@ -391,14 +391,36 @@ async function runTests({ context, id, evaluate, base }) {
     && context.pages().filter((view) => view.url().startsWith(overviewURL)).length === 1);
   await panelOverview.close();
   await panel.setViewportSize({ width: 380, height: 760 });
+  const panelWindow = (windowId) => panel.locator(`.window[data-window-id="${windowId}"]`);
+  const currentPanelWindow = panelWindow(windowA.id);
+  const otherPanelWindow = panelWindow(movedWindow.id);
+  const windowToggle = (windowId) => panelWindow(windowId).locator('.panel-window-toggle');
+  const locate = panel.getByRole('button', { name: '定位当前页' });
+  const panelTab = (tabId) => panel.locator(`.tab-open[data-tab-id="${tabId}"]`);
+  expect('the side panel opens only its current window by default',
+    await panel.locator('.window').first().getAttribute('data-window-id') === String(windowA.id)
+    && await windowToggle(windowA.id).getAttribute('aria-expanded') === 'true'
+    && await panel.locator('.panel-window-toggle[aria-expanded="true"]').count() === 1
+    && await otherPanelWindow.locator('.panel-window-tabs').isHidden());
+  const pinnedSection = currentPanelWindow.locator('.panel-window-tabs > .panel-pinned-tabs');
+  expect('pinned tabs have their own first section', await pinnedSection.locator('.tab-open').count() === 2
+    && await pinnedSection.evaluate((section) => section === section.parentElement.firstElementChild));
+  await panel.locator('#search').fill('/extra');
+  await panelTab(extra.id).waitFor();
+  expect('search includes tabs in collapsed windows and shows their window', /窗口 \d+/.test(await panelTab(extra.id).locator('.hostname').textContent()));
+  await panel.locator('#search').fill('');
+  expect('clearing search restores the collapsed windows', await windowToggle(movedWindow.id).getAttribute('aria-expanded') === 'false');
   const screenshotCard = panel.locator(`.tab-open[data-tab-id="${tabsA[1].id}"]`);
+  const compactFavicon = screenshotCard.locator('.favicon');
   const compactThumbnail = screenshotCard.locator('.preview img[src^="blob:"]');
   const showCards = panel.getByRole('button', { name: '切换到卡片视图' });
   const showList = panel.getByRole('button', { name: '切换到列表视图' });
   await showCards.waitFor();
+  await compactFavicon.waitFor();
+  await compactThumbnail.waitFor({ state: 'attached' });
   const listHeight = (await screenshotCard.boundingBox()).height;
   expect('the side panel defaults to compact rows with favicons', listHeight >= 34 && listHeight <= 38
-    && await screenshotCard.locator('.favicon').isVisible() && await compactThumbnail.isHidden(), String(listHeight));
+    && await compactFavicon.isVisible() && await compactThumbnail.isHidden(), String(listHeight));
   expect('the active row is marked in the compact list', await panel.locator(`.tab-open[data-tab-id="${target.id}"]`).getAttribute('aria-current') === 'true');
   await screenshotCard.hover();
   await panel.locator('#panel-preview img').waitFor({ state: 'visible', timeout: 5000 });
@@ -495,6 +517,7 @@ async function runTests({ context, id, evaluate, base }) {
   expect('a native group expands in place without changing the Chrome group', await screenshotCard.isVisible()
     && await projectGroup.getAttribute('aria-expanded') === 'true'
     && (await evaluate(`chrome.tabGroups.get(${groupC[0].id})`)).collapsed === true);
+  await windowToggle(movedWindow.id).click();
   await secondGroup.click();
   expect('two groups can be open at the same time', await groupMembers(groupC[0].id).isVisible() && await groupMembers(groupA[0].id).isVisible());
   await showList.click();
@@ -507,18 +530,50 @@ async function runTests({ context, id, evaluate, base }) {
   await projectGroup.press('Space');
   expect('keyboard disclosure restores focus to the collapsed group header', await groupMembers(groupC[0].id).isHidden()
     && await projectGroup.evaluate((button) => button === document.activeElement));
+  const nativeTab = inGroupC[0];
+  await evaluate(`chrome.tabs.update(${nativeTab.id}, { active: true })`);
+  await projectGroup.and(panel.locator('[aria-label*="含当前页"]')).waitFor();
+  await windowToggle(windowA.id).click();
+  await locate.click();
+  expect('locating the current tab opens its collapsed window and native group', await groupMembers(groupC[0].id).isVisible()
+    && await windowToggle(windowA.id).getAttribute('aria-expanded') === 'true'
+    && await panelTab(nativeTab.id).evaluate((button) => button === document.activeElement)
+    && await panel.locator('.tab-open[aria-current="true"]').count() === 1);
 
   const groupSites = panel.getByRole('switch', { name: '按网站分组' });
   await panel.getByRole('button', { name: '设置' }).click();
   await groupSites.click();
   await panel.getByRole('button', { name: '关闭设置' }).click();
   const siteGroup = panel.locator(`.window[data-window-id="${windowA.id}"] .panel-group:has(> .site-group)`);
-  await siteGroup.locator('.site-group').click();
-  expect('website groups also expand inline', await siteGroup.locator('.panel-group-tabs .tab-open').count() > 1
+  await evaluate(`chrome.tabs.update(${tabsA[1].id}, { active: true })`);
+  await siteGroup.locator('.site-group[aria-label*="含当前页"]').waitFor();
+  await locate.click();
+  expect('locating also expands a website group and keeps its pinned tabs separate', await siteGroup.locator('.panel-group-tabs .tab-open').count() > 1
+    && await siteGroup.locator(`.tab-open[data-tab-id="${tabsA[0].id}"]`).count() === 0
+    && await pinnedSection.locator(`.tab-open[data-tab-id="${tabsA[0].id}"]`).isVisible()
     && await projectGroup.isVisible());
   await panel.getByRole('button', { name: '设置' }).click();
   await groupSites.click();
   await panel.getByRole('button', { name: '关闭设置' }).click();
+  await evaluate(`chrome.tabs.update(${tabsA[1].id}, { pinned: true })`);
+  await pinnedSection.locator(`.tab-open[data-tab-id="${tabsA[1].id}"]`).waitFor();
+  await evaluate(`chrome.tabs.update(${tabsA[1].id}, { pinned: false })`);
+  await pinnedSection.locator(`.tab-open[data-tab-id="${tabsA[1].id}"]`).waitFor({ state: 'detached' });
+  expect('pinning changes take effect in the open panel', await panelTab(tabsA[1].id).isVisible());
+
+  await panel.setViewportSize({ width: 300, height: 360 });
+  const scrollBeforeSwitch = await panel.evaluate(() => {
+    window.scrollTo(0, 140);
+    return window.scrollY;
+  });
+  await evaluate(`chrome.tabs.update(${tabsA[0].id}, { active: true })`);
+  await panelTab(tabsA[0].id).and(panel.locator('[aria-current="true"]')).waitFor();
+  expect('activating a tab preserves the panel scroll position', scrollBeforeSwitch > 0
+    && await panel.evaluate(() => window.scrollY) === scrollBeforeSwitch);
+  await locate.click();
+  expect('the locate control reaches the current row from a scrolled panel', await panelTab(tabsA[0].id).evaluate((button) =>
+    button === document.activeElement && button.getBoundingClientRect().top >= document.querySelector('.panel-current-window .panel-window-header').getBoundingClientRect().bottom));
+  await panel.setViewportSize({ width: 300, height: 760 });
 
   // Verify the marker direction and the order in Chrome, including a multiple selection and undo.
   const dragWindow = await evaluate(`chrome.windows.create({ url: ${JSON.stringify(Array.from({ length: 6 }, (_, i) => base + '/panel-' + i))}, focused: false })`);
@@ -529,6 +584,16 @@ async function runTests({ context, id, evaluate, base }) {
     await panel.locator('#undo-close').click();
     await panel.locator('#close-toast').filter({ hasText: '已撤销' }).waitFor();
   };
+  const collapsedHeader = `.window[data-window-id="${dragWindow.id}"] .panel-window-toggle[aria-expanded="false"]`;
+  await panel.locator(collapsedHeader).waitFor();
+  const windowFeedback = await drag(`.tab-open[data-tab-id="${tabsA[3].id}"]`, collapsedHeader, { view: panel });
+  await panel.locator('#close-toast').filter({ hasText: '已移动 1 个标签页' }).waitFor();
+  expect('the collapsed header highlights and receives the dragged tab', windowFeedback.outline
+    && (await evaluate(`chrome.tabs.get(${tabsA[3].id})`)).windowId === dragWindow.id
+    && await windowToggle(dragWindow.id).getAttribute('aria-expanded') === 'false');
+  await undoDrag();
+  expect('moving to a collapsed window can be undone', (await evaluate(`chrome.tabs.get(${tabsA[3].id})`)).windowId === windowA.id);
+  await windowToggle(dragWindow.id).click();
   await panel.locator(tabRow(5)).waitFor();
   const upper = await drag(tabRow(1), tabRow(4), { view: panel, x: 0.8, y: 0.2 });
   await panel.locator('#close-toast').filter({ hasText: '已移动 1 个标签页' }).waitFor();

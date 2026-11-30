@@ -251,7 +251,7 @@ export function setupCardInteractions(app) {
     const windowId = app.windowOfSection(section);
     const changesWindow = dragged.kind === 'group' ? dragged.group.windowId !== windowId
       : dragged.tabs.some((tab) => tab.windowId !== windowId);
-    if (changesWindow) return { type: 'window', windowId, element: section };
+    if (changesWindow) return { type: 'window', windowId, element: element.closest('.panel-window-header') ?? section };
   }
 
   function isAfter(event, element) {
