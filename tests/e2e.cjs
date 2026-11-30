@@ -607,6 +607,16 @@ async function runTests({ context, id, evaluate, base }) {
   await panel.locator('#close-toast').filter({ hasText: '已移动 1 个标签页' }).waitFor();
   expect('the lower half indicates and inserts after its row', lower.after && !lower.before && lower.horizontal
     && await panelOrder() === '0,1,4,2,3,5');
+  // Keep the previous sidebar order while Chrome completes the undo.
+  const dragWindowRows = panelWindow(dragWindow.id).locator('.tab-open');
+  await dragWindowRows.nth(2).and(panel.locator(tabRow(4))).waitFor();
+  await panel.evaluate(async (windowId) => {
+    const getAll = chrome.windows.getAll;
+    const { tabs } = await chrome.windows.get(windowId, { populate: true });
+    chrome.windows.getAll = async (...args) => (await getAll(...args)).map((win) =>
+      win.id === windowId && win.tabs ? { ...win, tabs } : win);
+    window.resumeWindowReads = () => { chrome.windows.getAll = getAll; };
+  }, dragWindow.id);
   await undoDrag();
   for (const index of [2, 4]) {
     const checkbox = panel.locator(`.tab-select[data-tab-id="${dragIds[index]}"]`);
@@ -615,7 +625,9 @@ async function runTests({ context, id, evaluate, base }) {
   }
   await drag(tabRow(2), tabRow(1), { view: panel });
   await panel.locator('#close-toast').filter({ hasText: '已移动 2 个标签页' }).waitFor();
-  expect('multiple rows move together in their original relative order', await panelOrder() === '0,2,4,1,3,5');
+  const movedOrder = await panelOrder();
+  expect('multiple rows move together in their original relative order', movedOrder === '0,2,4,1,3,5', movedOrder);
+  await panel.evaluate(() => window.resumeWindowReads());
   await undoDrag();
   expect('undo puts the selected rows back in their original positions', await panelOrder() === '0,1,2,3,4,5', await panelOrder());
   await panel.locator('#clear-selection').click();

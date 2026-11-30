@@ -38,18 +38,26 @@ export function setupCardInteractions(app) {
     return records;
   }
 
-  async function arrange(message, tabs, change, dropAnchor) {
+  async function arrange(message, tabs, change, dropAnchorId) {
     const records = await snapshot(tabs);
-    const result = await change();
+    const dropAnchor = dropAnchorId === undefined ? undefined : await chrome.tabs.get(dropAnchorId).catch(() => undefined);
+    const result = await change(records);
     app.pushUndo(result ? `${message} · ${result}` : message, () => restoreArrangement(records, dropAnchor));
     app.scheduleRefresh();
   }
 
-  async function moveBesideTab(tabs, targetId, after) {
+  async function moveBesideTab(records, targetId, after) {
     const moved = [];
     const failed = [];
+    // The sidebar can still show the order from before an undo. Use Chrome's current indices.
+    const byWindow = new Map();
+    for (const record of records) {
+      if (!byWindow.has(record.windowId)) byWindow.set(record.windowId, []);
+      byWindow.get(record.windowId).push(record);
+    }
+    const ordered = [...byWindow.values()].flatMap((tabs) => tabs.sort((a, b) => a.index - b.index));
     // Each move inserts beside the same tab. Inserting after it builds the block from right to left.
-    const ordered = after ? [...tabs].reverse() : tabs;
+    if (after) ordered.reverse();
     for (const { id } of ordered) {
       try {
         const [tab, target] = await Promise.all([chrome.tabs.get(id), chrome.tabs.get(targetId)]);
@@ -294,10 +302,11 @@ export function setupCardInteractions(app) {
       void joinGroup(tabs, target.group);
     } else if (target.type === 'position') {
       const after = isAfter(event, target.element);
-      void arrange(`已移动 ${tabs.length} 个标签页`, tabs, async () => {
-        const { moved, failed } = await moveBesideTab(tabs, target.tab.id, after);
-        return `${moved.length} 个标签页` + (failed.length ? ` · ${failed.length} 个未能移动` : '');
-      }, target.tab);
+      void arrange(`已移动 ${tabs.length} 个标签页`, tabs, async (records) => {
+        const { moved, failed } = await moveBesideTab(records, target.tab.id, after);
+        const failedCount = tabs.length - records.length + failed.length;
+        return `${moved.length} 个标签页` + (failedCount ? ` · ${failedCount} 个未能移动` : '');
+      }, target.tab.id);
     } else if (target.type === 'window') {
       void arrange(`已移动 ${tabs.length} 个标签页`, tabs, async () => {
         const { moved, failed } = await app.moveTabsToWindow(tabs, target.windowId);
