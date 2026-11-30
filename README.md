@@ -54,3 +54,15 @@
 npm --prefix tests ci
 npm --prefix tests test
 ```
+
+## 自动打包与发布
+
+- **试打包。** 在 GitHub Actions 打开「Package Chrome extension」，点击「Run workflow」。测试通过后，在运行记录的 Artifacts 下载 `chrome-tab-overview-<版本号>.zip`。
+- **发布版本。** 在 `manifest.json` 中更新版本号并提交后，推送对应的 `v<版本号>` 标签。工作流会检查版本号，使用解压后的 ZIP 在 Chrome 中运行测试，通过后自动创建 GitHub Release 并附上 ZIP。以 `1.18.0` 为例，发布命令如下。
+
+  ```sh
+  git tag v1.18.0
+  git push origin v1.18.0
+  ```
+
+- **分发给用户。** GitHub 下载的 ZIP 可解压后通过 Chrome 开发者模式加载。要让用户直接安装，把同一个 ZIP 上传到 Chrome Web Store 开发者后台并提交审核。

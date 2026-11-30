@@ -1,14 +1,14 @@
 // End-to-end checks against the installed Google Chrome in a throwaway profile.
 // Usage: cd tests && npm install && node e2e.cjs
-// Requires the extension folder one level up; Chrome's --load-extension flag is ignored by branded
-// builds, so the extension is loaded through the CDP Extensions domain instead.
+// Defaults to the extension folder one level up. Set TAB_OVERVIEW_EXTENSION_DIR to test a package.
+// Branded Chrome builds load the extension through CDP because they ignore --load-extension.
 const { chromium } = require('playwright-core');
 const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const EXT = path.resolve(__dirname, '..');
+const EXT = path.resolve(process.env.TAB_OVERVIEW_EXTENSION_DIR || path.join(__dirname, '..'));
 const results = [];
 const expect = (name, condition, detail = '') => {
   results.push({ name, failed: !condition });
