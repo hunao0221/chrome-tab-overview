@@ -609,8 +609,9 @@ async function runTests({ context, id, evaluate, base }) {
     && await panelOrder() === '0,1,4,2,3,5');
   await undoDrag();
   for (const index of [2, 4]) {
-    await panel.locator(tabRow(index)).hover();
-    await panel.locator(`.tab-select[data-tab-id="${dragIds[index]}"]`).check();
+    const checkbox = panel.locator(`.tab-select[data-tab-id="${dragIds[index]}"]`);
+    await checkbox.press('Space');
+    await checkbox.and(panel.locator(':checked')).waitFor();
   }
   await drag(tabRow(2), tabRow(1), { view: panel });
   await panel.locator('#close-toast').filter({ hasText: '已移动 2 个标签页' }).waitFor();
