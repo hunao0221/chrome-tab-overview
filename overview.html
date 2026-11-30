@@ -11,24 +11,18 @@
 </head>
 <body>
   <header class="toolbar">
-    <div class="identity">
-      <img src="icon-48.png" width="26" height="26" alt="">
-      <div>
-        <h1>页间</h1>
-        <p id="count">正在读取标签页…</p>
-      </div>
-    </div>
     <div class="search">
       <label class="search-field">
         <span class="search-icon" aria-hidden="true"></span>
-        <input type="search" id="search" aria-label="搜索标签页" placeholder="标题或网址" autocomplete="off" spellcheck="false" autofocus>
+        <input type="search" id="search" aria-label="搜索标签页" title="搜索标题、网址或标签组" placeholder="搜索标签页" autocomplete="off" spellcheck="false" autofocus>
       </label>
-      <button id="recent-tab" type="button" disabled title="先在 Chrome 里切换一次标签页"><kbd aria-hidden="true">↵</kbd><span>上个标签</span></button>
+      <button id="recent-tab" class="icon-button" data-icon="recent" type="button" aria-label="上个标签" disabled title="先在 Chrome 里切换一次标签页"><span class="toolbar-icon" aria-hidden="true"></span></button>
     </div>
     <div class="actions">
-      <button id="open-projects" class="control-button" type="button" aria-haspopup="dialog" aria-controls="projects-dialog">项目</button>
-      <button id="open-settings" class="icon-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings" aria-expanded="false" title="设置">⚙︎</button>
-      <button id="close" class="icon-button" type="button" aria-label="关闭总览" title="关闭总览">×</button>
+      <button id="open-overview" class="icon-button" data-icon="overview" type="button" aria-label="打开完整总览" title="打开完整总览" hidden><span class="toolbar-icon" aria-hidden="true"></span></button>
+      <button id="panel-layout" class="icon-button" data-icon="cards" type="button" aria-label="切换到卡片视图" title="切换到卡片视图" hidden disabled><span class="toolbar-icon" aria-hidden="true"></span></button>
+      <button id="open-projects" class="icon-button" data-icon="folder" type="button" aria-label="项目" title="项目" aria-haspopup="dialog" aria-controls="projects-dialog"><span class="toolbar-icon" aria-hidden="true"></span></button>
+      <button id="open-settings" class="icon-button" data-icon="settings" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings" aria-expanded="false" title="设置"><span class="toolbar-icon" aria-hidden="true"></span></button>
     </div>
   </header>
   <section id="bulk-actions" aria-label="批量操作" hidden>
@@ -73,7 +67,7 @@
     <button id="select-duplicates" class="control-button" type="button">选择建议关闭项</button>
     <button id="merge-duplicates" class="control-button" type="button" title="保留建议项，关闭可合并的重复标签页"></button>
   </section>
-  <aside id="panel-preview" aria-hidden="true" hidden><img alt="" hidden><span class="panel-preview-placeholder"></span><span class="t"></span><span class="s"></span></aside>
+  <aside id="panel-preview" aria-hidden="true" hidden><img alt="" hidden><span class="panel-preview-placeholder">暂无截图</span><span class="t"></span><span class="s"></span></aside>
   <main id="groups" aria-label="已打开的标签页"></main>
   <div id="card-menu" role="menu" aria-label="标签页操作" hidden></div>
   <div id="new-window-drop" hidden>拖到这里，移到新窗口</div>
@@ -83,7 +77,7 @@
     <button id="enable-restore" type="button" title="授权 Chrome 恢复标签页及其浏览记录" hidden>启用完整恢复</button>
     <button id="undo-close" type="button" hidden>撤销</button>
   </div>
-  <footer><span><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> <span id="escape-action">关闭</span></span></footer>
+  <footer><span id="count">正在读取标签页…</span><span><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> <span id="escape-action">关闭</span></span></footer>
   <dialog id="settings" aria-labelledby="settings-title">
     <header class="settings-header">
       <h2 id="settings-title">设置</h2>
@@ -114,6 +108,13 @@
             <p id="project-collapsed-help">项目标签组以折叠状态打开，不切换到项目里的页面。</p>
           </div>
           <button id="project-collapsed" class="setting-switch" type="button" role="switch" aria-checked="false" aria-labelledby="project-collapsed-label" aria-describedby="project-collapsed-help"></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <h3 id="hover-preview-label">悬停缩略图</h3>
+            <p id="hover-preview-help">在侧边栏和快速切换器中，将鼠标停在标签页上时显示大图。</p>
+          </div>
+          <button id="hover-preview" class="setting-switch" type="button" role="switch" aria-checked="true" aria-labelledby="hover-preview-label" aria-describedby="hover-preview-help" disabled></button>
         </div>
         <div class="setting-row">
           <div>

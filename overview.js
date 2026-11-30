@@ -1,4 +1,4 @@
-import { autoPreviewKey, browserWindows, canPreview, groupColors, passivePreviewSetting,
+import { autoPreviewKey, browserWindows, canPreview, groupColors, hoverPreviewKey, passivePreviewSetting,
   projectCollapsedKey, recentTabsKey, websiteAccess, withTimeout } from './shared.js';
 import { getAllPreviews, getPreview } from './preview-store.js';
 import { closedSessionIds, findClosedSession, restoreAccess, restoreClosedTab } from './closed-tabs.js';
@@ -47,7 +47,7 @@ const duplicatesTools = document.querySelector('#duplicates-tools');
 const leaveDuplicatesButton = document.querySelector('#leave-duplicates');
 const selectDuplicates = document.querySelector('#select-duplicates');
 const mergeDuplicates = document.querySelector('#merge-duplicates');
-const closeOverview = document.querySelector('#close');
+const openOverviewButton = document.querySelector('#open-overview');
 const empty = document.querySelector('#empty');
 const settingsButton = document.querySelector('#open-settings');
 const settingsDialog = document.querySelector('#settings');
@@ -58,6 +58,7 @@ const backgroundHelp = document.querySelector('#background-help');
 const resetBackground = document.querySelector('#reset-background');
 const groupSites = document.querySelector('#group-sites');
 const projectCollapsed = document.querySelector('#project-collapsed');
+const hoverPreview = document.querySelector('#hover-preview');
 const panelPreview = document.querySelector('#panel-preview');
 const escapeAction = document.querySelector('#escape-action');
 const generate = document.querySelector('#generate');
@@ -72,6 +73,7 @@ const enableRestore = document.querySelector('#enable-restore');
 const undoClose = document.querySelector('#undo-close');
 const groupingPreference = 'groupBySite';
 const backgroundPreference = 'backgroundTint';
+const panelLayoutPreference = 'panelLayout';
 const defaultBackgroundColor = backgroundColor.value;
 const previousTabUnavailable = '先在 Chrome 里切换一次标签页，再打开页间按回车。';
 const tabKey = (id) => `tab:${id}`;
@@ -80,7 +82,7 @@ const groupKey = (id) => `group:${id}`;
 
 const previewsByUrl = new Map();
 const previewsByOrigin = new Map();
-const previewSlots = new Map();
+const previewSlots = new Set();
 const groupMosaics = new Map();
 const navigation = new Map();
 const closingTabs = new Set();
@@ -91,8 +93,13 @@ const params = new URLSearchParams(location.search);
 // The same page also runs as Chrome's side panel, where it is not a tab and must not close itself.
 const panelMode = params.has('panel') || !await new Promise((resolve) => chrome.tabs.getCurrent(resolve));
 let sourceWindow = Number(params.get('source')) || (panelMode ? (await chrome.windows.getCurrent()).id : 0);
+const panelLayoutButton = document.querySelector('#panel-layout');
+const expandedPanelGroups = new Set();
 document.body.classList.toggle('panel-mode', panelMode);
-closeOverview.hidden = panelMode;
+document.body.classList.toggle('panel-list', panelMode);
+panelLayoutButton.hidden = !panelMode;
+openOverviewButton.hidden = !panelMode;
+if (!panelMode) document.title = '页间 · 完整总览';
 let renderedSourceWindow;
 let selectedKey;
 let selectionAnchor;
@@ -120,8 +127,9 @@ let lastRemovedTabId;
 let undoEntry;
 let undoTimer;
 let projectGroupKeys = new Map();
+let hoverPreviewEnabled = false;
+let hoveredTabControl;
 let hoverTimer;
-let hoverHideTimer;
 
 const projects = setupProjectDialogs({
   selection: () => new Set(selectedOpenTabs().map((tab) => tab.id)),
@@ -138,47 +146,89 @@ const projects = setupProjectDialogs({
   onOpened: (tabId) => void switchTo(tabId),
 });
 
-function panelPreviewShow(tab) {
-  const preview = tab && cachedPreview(tab.url);
+function showPanelPreview() {
+  const tab = hoveredTabControl?.isConnected && findTab(Number(hoveredTabControl.dataset.tabId));
+  if (!tab) {
+    hidePanelPreview();
+    return;
+  }
+  const preview = cachedPreview(tab.url);
   const image = panelPreview.querySelector('img');
   const placeholder = panelPreview.querySelector('.panel-preview-placeholder');
-  const win = tab && windows.find(({ id }) => id === tab.windowId);
-  panelPreview.querySelector('.t').textContent = tab?.title ?? '';
-  panelPreview.querySelector('.s').textContent = tab
-    ? [win && windowLabel(win, windows.indexOf(win)), domainFor(tab), tab.active ? '当前页' : ''].filter(Boolean).join(' · ') : '';
+  const windowIndex = windows.findIndex(({ id }) => id === tab.windowId);
+  const label = windowIndex >= 0 && windowLabel(windows[windowIndex], windowIndex);
+  panelPreview.querySelector('.t').textContent = tab.title || domainFor(tab);
+  panelPreview.querySelector('.s').textContent = [label, domainFor(tab), tab.active ? '当前页' : ''].filter(Boolean).join(' · ');
+  image.hidden = !preview;
+  placeholder.hidden = Boolean(preview);
   if (!preview) {
-    image.hidden = true;
     image.removeAttribute('src');
-    placeholder.hidden = false;
-    placeholder.textContent = tab ? '暂无截图' : '';
-  } else {
+  } else if (image.getAttribute('src') !== preview.image) {
     image.src = preview.image;
-    image.hidden = false;
-    placeholder.hidden = true;
   }
-  panelPreview.hidden = !tab;
+  panelPreview.hidden = false;
+  positionPanelPreview();
 }
 
-function panelPreviewHide() {
-  clearTimeout(hoverHideTimer);
-  hoverHideTimer = setTimeout(() => panelPreviewShow(), 120);
+function hidePanelPreview() {
+  clearTimeout(hoverTimer);
+  hoveredTabControl = undefined;
+  if (!panelPreview.hidden) panelPreview.hidden = true;
+}
+
+function positionPanelPreview() {
+  if (panelPreview.hidden) return;
+  const { top, bottom } = hoveredTabControl.getBoundingClientRect();
+  const viewportHeight = document.documentElement.clientHeight;
+  if (bottom <= 0 || top >= viewportHeight) {
+    hidePanelPreview();
+    return;
+  }
+  const gap = 8;
+  const spaceAbove = top - 2 * gap;
+  const spaceBelow = viewportHeight - bottom - 2 * gap;
+  const maxHeight = Math.min(viewportHeight - 2 * gap, Math.max(100, spaceAbove, spaceBelow));
+  panelPreview.style.maxHeight = `${maxHeight}px`;
+  const height = panelPreview.offsetHeight;
+  const below = spaceBelow >= height || spaceBelow > spaceAbove;
+  const y = below ? bottom + gap : top - height - gap;
+  panelPreview.style.top = `${Math.max(gap, Math.min(y, viewportHeight - height - gap))}px`;
+}
+
+function applyHoverPreviewSetting(enabled) {
+  hoverPreviewEnabled = enabled;
+  hoverPreview.setAttribute('aria-checked', String(enabled));
+  if (!enabled) hidePanelPreview();
+}
+
+function applyPanelLayout(layout) {
+  if (!panelMode) return;
+  const compact = layout !== 'cards';
+  if (compact !== document.body.classList.contains('panel-list')) hidePanelPreview();
+  document.body.classList.toggle('panel-list', compact);
+  const label = compact ? '切换到卡片视图' : '切换到列表视图';
+  panelLayoutButton.dataset.icon = compact ? 'cards' : 'list';
+  panelLayoutButton.title = label;
+  panelLayoutButton.setAttribute('aria-label', label);
 }
 
 if (panelMode) {
   groups.addEventListener('pointerover', (event) => {
+    if (!hoverPreviewEnabled || event.pointerType === 'touch' || document.body.classList.contains('dragging-active')) return;
     const control = event.target.closest('.tab-open');
-    if (!control) return;
-    const tab = findTab(Number(control.dataset.tabId));
-    clearTimeout(hoverHideTimer);
-    if (tab) {
-      clearTimeout(hoverTimer);
-      hoverTimer = setTimeout(() => panelPreviewShow(tab), 300);
-    }
+    if (!control || control === hoveredTabControl) return;
+    hidePanelPreview();
+    hoveredTabControl = control;
+    hoverTimer = setTimeout(showPanelPreview, 300);
   });
-  groups.addEventListener('pointerleave', () => {
-    clearTimeout(hoverTimer);
-    panelPreviewHide();
+  groups.addEventListener('pointerout', (event) => {
+    if (hoveredTabControl?.contains(event.target) && !hoveredTabControl.contains(event.relatedTarget)) hidePanelPreview();
   });
+  groups.addEventListener('pointerleave', hidePanelPreview);
+  groups.addEventListener('dragstart', hidePanelPreview);
+  window.addEventListener('blur', hidePanelPreview);
+  window.addEventListener('resize', positionPanelPreview);
+  window.addEventListener('scroll', positionPanelPreview, { passive: true });
 }
 
 function findTab(tabId) {
@@ -211,7 +261,7 @@ function selectOnly(tabs) {
 }
 
 setupCardInteractions({
-  groups, menu: cardMenu, dropZone: newWindowDrop, selectedTabs, busy: bulkOperationInProgress,
+  groups, menu: cardMenu, dropZone: newWindowDrop, panelMode, selectedTabs, busy: bulkOperationInProgress,
   describeTile, findTab, nativeGroup: (id) => nativeGroups.get(id), groupTitle: nativeGroupTitle,
   groupTabs: (groupId) => windows.flatMap((win) => win.tabs).filter((tab) => tab.groupId === groupId),
   windowOfSection: (section) => Number(section.dataset.windowId), selectedTabsInOrder: selectedOpenTabs,
@@ -306,7 +356,6 @@ function updateControls() {
   findDuplicates.disabled = phase !== 'idle' || bulkBusy;
   openProjects.disabled = phase !== 'idle' || bulkBusy;
   projects.syncDestination();
-  closeOverview.disabled = bulkBusy;
   updateBulkControls();
   if (moveDialog.open) updateMoveButton();
   if (groupDialog.open) updateGroupDialog();
@@ -462,9 +511,7 @@ function cachedPreview(url) {
   return previewsByUrl.get(url) ?? previewsByOrigin.get(originOf(url));
 }
 
-function setImage(tabId) {
-  const slot = previewSlots.get(tabId);
-  if (!slot) return;
+function setImage(slot) {
   const preview = cachedPreview(slot.url);
   slot.element.dataset.stale = String(Boolean(preview && preview.url !== slot.url));
   if (!preview) {
@@ -488,12 +535,13 @@ function applyPreviewUpdate(url) {
         for (const preview of previewsByUrl.values()) rememberPreview(preview);
       }
     }
-    for (const [tabId, slot] of previewSlots) {
-      if (affected.has(slot.url) || affected.has(originOf(slot.url))) setImage(tabId);
+    for (const slot of previewSlots) {
+      if (affected.has(slot.url) || affected.has(originOf(slot.url))) setImage(slot);
     }
     for (const [mosaic, tabs] of groupMosaics) {
       if (tabs.some((tab) => affected.has(tab.url) || affected.has(originOf(tab.url)))) showMosaicPreviews(mosaic, tabs);
     }
+    if (!panelPreview.hidden) showPanelPreview();
   }).catch(() => {});
 }
 
@@ -519,9 +567,9 @@ function previewFor(tab, fallback) {
   image.decoding = 'async';
   image.hidden = true;
   preview.append(element('span', 'preview-letter', [...fallback][0]?.toUpperCase() || '•'), image);
-  previewSlots.set(tab.id, { element: preview, image, url: tab.url });
-  setImage(tab.id);
-  return preview;
+  const slot = { element: preview, image, url: tab.url };
+  setImage(slot);
+  return slot;
 }
 
 const cardCache = new Map();
@@ -541,8 +589,8 @@ function addCard(tab, grid, windowLabel, note) {
     cached.navigation.button.classList.remove('is-selected');
     grid.append(cached.card);
     navigation.set(tabKey(tab.id), cached.navigation);
-    previewSlots.set(tab.id, cached.slot);
-    setImage(tab.id);
+    previewSlots.add(cached.slot);
+    setImage(cached.slot);
     return;
   }
   const card = element('div', 'card');
@@ -552,6 +600,7 @@ function addCard(tab, grid, windowLabel, note) {
   button.dataset.tabId = tab.id;
   button.dataset.itemKey = tabKey(tab.id);
   button.title = title;
+  if (panelMode && tab.active) button.setAttribute('aria-current', 'true');
   const checkbox = element('input', 'tab-select');
   checkbox.type = 'checkbox';
   checkbox.dataset.tabId = tab.id;
@@ -583,13 +632,14 @@ function addCard(tab, grid, windowLabel, note) {
   if (canPreview(tab)) heading.prepend(favicon(tab, 16));
   details.append(heading, subtitle);
   if (note) details.append(element('span', 'duplicate-note', note));
-  button.append(previewFor(tab, title), details);
+  const slot = previewFor(tab, title);
+  previewSlots.add(slot);
+  button.append(slot.element, details);
   card.append(button, closeButton, checkbox);
   grid.append(card);
   const navigationEntry = { button, closeButton, checkbox };
   navigation.set(tabKey(tab.id), navigationEntry);
-  cardCache.set(`${tab.id}:${Boolean(windowLabel)}`, { card, signature, stamp: renderStamp,
-    navigation: navigationEntry, slot: previewSlots.get(tab.id) });
+  cardCache.set(`${tab.id}:${Boolean(windowLabel)}`, { card, signature, stamp: renderStamp, navigation: navigationEntry, slot });
 }
 
 function pruneCardCache() {
@@ -710,8 +760,7 @@ function showMosaicPreviews(mosaic, tabs) {
   const hasPreview = (tab) => Boolean(cachedPreview(tab.url));
   const representatives = [...tabs].sort((a, b) => Number(b.active) - Number(a.active) ||
     Number(hasPreview(b)) - Number(hasPreview(a)));
-  for (const tab of tabs) previewSlots.delete(tab.id);
-  mosaic.replaceChildren(...representatives.slice(0, 2).map((tab) => previewFor(tab, tab.title || domainFor(tab))));
+  mosaic.replaceChildren(...representatives.slice(0, 2).map((tab) => previewFor(tab, tab.title || domainFor(tab)).element));
 }
 
 function addGroupCard(entry, grid) {
@@ -720,6 +769,7 @@ function addGroupCard(entry, grid) {
   const group = nativeGroups.get(groupId);
   const title = native ? nativeGroupTitle(group) : site;
   const isProject = native && projectGroupKeys.has(groupId);
+  const containsActive = tabs.some((tab) => tab.active);
   const button = element('button', native ? 'tile native-group' : 'tile site-group');
   button.type = 'button';
   button.draggable = true;
@@ -736,17 +786,41 @@ function addGroupCard(entry, grid) {
   const details = element('span', 'details');
   const subtitle = element('span', 'hostname', `${tabs.length} 个标签页`);
   if (isProject) subtitle.append(element('span', 'marker', ' · 项目'));
-  if (tabs.some((tab) => tab.active)) subtitle.append(element('span', 'marker', ' · 含当前页'));
+  if (containsActive) subtitle.append(element('span', 'marker', ' · 含当前页'));
   const arrow = element('span', 'site-arrow');
   arrow.setAttribute('aria-hidden', 'true');
   details.append(element('span', 'tab-title', title), subtitle, arrow);
   button.append(mosaic, details);
-  button.addEventListener('click', () => {
-    openGroup = { key, windowId, site, groupId, scrollTop: window.scrollY };
-    render(tabKey(tabs[0].id));
-  });
-  grid.append(button);
   navigation.set(key, { button });
+  if (panelMode) {
+    const expanded = expandedPanelGroups.has(key);
+    const container = element('div', 'panel-group');
+    const members = element('div', 'grid panel-group-tabs');
+    if (native) container.dataset.groupColor = button.dataset.groupColor;
+    button.id = `panel-group-toggle-${key}`;
+    members.id = `panel-group-tabs-${key}`;
+    members.hidden = !expanded;
+    members.setAttribute('role', 'group');
+    members.setAttribute('aria-labelledby', button.id);
+    button.setAttribute('aria-label', `${title}，${tabs.length} 个标签页${isProject ? '，项目标签组' : ''}${containsActive ? '，含当前页' : ''}`);
+    button.setAttribute('aria-expanded', String(expanded));
+    button.setAttribute('aria-controls', members.id);
+    button.classList.toggle('contains-active', containsActive);
+    button.addEventListener('click', () => {
+      if (expanded) expandedPanelGroups.delete(key);
+      else expandedPanelGroups.add(key);
+      render();
+    });
+    if (expanded) for (const tab of tabs) addCard(tab, members);
+    container.append(button, members);
+    grid.append(container);
+  } else {
+    button.addEventListener('click', () => {
+      openGroup = { key, windowId, site, groupId, scrollTop: window.scrollY };
+      render(tabKey(tabs[0].id));
+    });
+    grid.append(button);
+  }
 }
 
 function returnToWindow() {
@@ -896,7 +970,7 @@ function updateRecentControl(show) {
     search.setAttribute('aria-description', `空搜索时按回车${description}`);
   } else {
     recentButton.title = '先在 Chrome 里切换一次标签页';
-    recentButton.removeAttribute('aria-label');
+    recentButton.setAttribute('aria-label', '上个标签');
     if (show) search.setAttribute('aria-description', recentButton.title);
     else search.removeAttribute('aria-description');
     if (recentHadFocus) search.focus({ preventScroll: true });
@@ -965,6 +1039,7 @@ function render(focusKey, scrollTop) {
   updateBulkControls();
   count.textContent = duplicatesView ? `${duplicatesView.visible.length} 组重复网页`
     : query ? `${matchedCount} / ${total} 个标签页` : `${total} 个标签页 · ${windows.length} 个窗口`;
+  count.hidden = !duplicatesView && !query && windows.length === 1;
   empty.hidden = matchedCount > 0;
   empty.textContent = query ? '没有匹配的标签页。' : duplicatesView ? '没有找到网址完全相同的网页。' : '没有打开的标签页。';
   updateRecentControl(!duplicatesView && !query && !showingGroup);
@@ -984,6 +1059,7 @@ function render(focusKey, scrollTop) {
     const nextItem = [...navigation.values()][Math.min(focusedIndex, navigation.size - 1)];
     (nextItem?.button ?? search).focus({ preventScroll: true });
   }
+  if (!panelPreview.hidden) showPanelPreview();
 }
 
 function select(key) {
@@ -1456,8 +1532,14 @@ dismiss.addEventListener('click', () => {
     (confirmingAuto ? auto : generate).focus();
   }
 });
-closeOverview.addEventListener('click', () => window.close());
+openOverviewButton.addEventListener('click', async () => {
+  openOverviewButton.disabled = true;
+  const opened = await chrome.runtime.sendMessage({ type: 'open-overview', windowId: sourceWindow }).catch(() => false);
+  openOverviewButton.disabled = false;
+  if (!opened) setNotice('暂时无法打开完整总览，请重试。');
+});
 settingsButton.addEventListener('click', () => {
+  hidePanelPreview();
   settingsDialog.showModal();
   settingsButton.setAttribute('aria-expanded', 'true');
 });
@@ -1524,6 +1606,33 @@ projectCollapsed.addEventListener('click', () => {
   void chrome.storage.local.set({ [projectCollapsedKey]: enabled })
     .catch(() => setNotice('无法保存项目偏好。', phase, true));
 });
+
+hoverPreview.addEventListener('click', async () => {
+  hoverPreview.disabled = true;
+  try {
+    await chrome.storage.local.set({ [hoverPreviewKey]: !hoverPreviewEnabled });
+  } catch {
+    setNotice('无法保存悬停缩略图偏好。', phase, true);
+  } finally {
+    hoverPreview.disabled = false;
+  }
+});
+panelLayoutButton.addEventListener('click', async () => {
+  panelLayoutButton.disabled = true;
+  const layout = document.body.classList.contains('panel-list') ? 'cards' : 'list';
+  try {
+    await chrome.storage.local.set({ [panelLayoutPreference]: layout });
+  } catch {
+    setNotice('无法保存侧边栏视图。');
+  } finally {
+    panelLayoutButton.disabled = false;
+  }
+});
+chrome.storage.local.onChanged.addListener((changes) => {
+  if (changes[hoverPreviewKey]) applyHoverPreviewSetting(changes[hoverPreviewKey].newValue !== false);
+  if (changes[panelLayoutPreference]) applyPanelLayout(changes[panelLayoutPreference].newValue);
+});
+
 function updateSearch() {
   selectedKey = undefined;
   const searching = Boolean(search.value.trim());
@@ -1579,7 +1688,7 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     if (event.repeat) return;
     if (settingsDialog.open) dismissSettings();
-    else if (closeOverview.disabled) return;
+    else if (bulkOperationInProgress()) return;
     else if (phase === 'confirm') dismiss.click();
     else if (selectedTabs.size) clearSelection.click();
     else if (search.value) {
@@ -1652,7 +1761,8 @@ async function loadPreviewCache() {
   for (const url of previewUpdates) void applyPreviewUpdate(url);
   previewUpdates = new Set();
   for (const [mosaic, tabs] of groupMosaics) showMosaicPreviews(mosaic, tabs);
-  for (const id of previewSlots.keys()) setImage(id);
+  for (const slot of previewSlots) setImage(slot);
+  if (!panelPreview.hidden) showPanelPreview();
 }
 
 async function loadProjectInstances() {
@@ -1662,13 +1772,20 @@ async function loadProjectInstances() {
 }
 
 async function loadSettings() {
-  const defaults = { [autoPreviewKey]: null, [groupingPreference]: true, [backgroundPreference]: null, [projectCollapsedKey]: false };
+  const defaults = {
+    [autoPreviewKey]: null, [groupingPreference]: true, [backgroundPreference]: null,
+    [projectCollapsedKey]: false, [hoverPreviewKey]: true, [panelLayoutPreference]: 'list',
+  };
   const settings = await chrome.storage.local.get(defaults);
   const groupingChanged = groupingEnabled !== settings[groupingPreference];
   groupingEnabled = settings[groupingPreference];
   groupSites.setAttribute('aria-checked', String(groupingEnabled));
   groupSites.disabled = false;
   projectCollapsed.setAttribute('aria-checked', String(settings[projectCollapsedKey] === true));
+  applyHoverPreviewSetting(settings[hoverPreviewKey] !== false);
+  hoverPreview.disabled = false;
+  applyPanelLayout(settings[panelLayoutPreference]);
+  panelLayoutButton.disabled = !panelMode;
   applyBackgroundTint(settings[backgroundPreference]);
   backgroundColor.disabled = false;
   if (groupingChanged) render();
@@ -1678,7 +1795,7 @@ async function loadSettings() {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-  if (message?.type !== 'overview-source') return;
+  if (message?.type !== 'overview-source' || panelMode) return;
   if (!settingsDialog.open && !moveDialog.open && !groupDialog.open && !projects.open) search.focus({ preventScroll: true });
   if (Number.isInteger(message.windowId) && message.windowId !== sourceWindow) {
     sourceWindow = message.windowId;

@@ -1,8 +1,12 @@
 // Context menu and drag & drop for tab cards and group cards.
-// Moves back in ascending original order so each tab lands in its own slot.
-export async function restoreArrangement(records) {
+export async function restoreArrangement(records, dropAnchor) {
+  const ascending = [...records].sort((a, b) => a.index - b.index);
+  // After a same-window insertion, restore tabs pulled toward the start from right to left.
+  const ordered = dropAnchor && records.every(({ windowId }) => windowId === dropAnchor.windowId)
+    ? [...ascending.filter(({ index }) => index > dropAnchor.index).reverse(), ...ascending.filter(({ index }) => index <= dropAnchor.index)]
+    : ascending;
   let restored = 0;
-  for (const record of [...records].sort((a, b) => a.index - b.index)) {
+  for (const record of ordered) {
     try {
       await chrome.tabs.move(record.id, { windowId: record.windowId, index: record.index });
       await chrome.tabs.update(record.id, { pinned: record.pinned });
@@ -34,28 +38,27 @@ export function setupCardInteractions(app) {
     return records;
   }
 
-  async function arrange(message, tabs, change) {
+  async function arrange(message, tabs, change, dropAnchor) {
     const records = await snapshot(tabs);
     const result = await change();
-    app.pushUndo(result ? `${message} · ${result}` : message, () => restoreArrangement(records));
+    app.pushUndo(result ? `${message} · ${result}` : message, () => restoreArrangement(records, dropAnchor));
     app.scheduleRefresh();
   }
 
-  function byIndex(tabs) {
-    return [...tabs].sort((a, b) => a.index - b.index);
-  }
-
-  async function moveToWindow(tabs, windowId, index) {
+  async function moveBesideTab(tabs, targetId, after) {
     const moved = [];
     const failed = [];
-    let at = index;
-    for (const tab of byIndex(tabs)) {
+    // Each move inserts beside the same tab. Inserting after it builds the block from right to left.
+    const ordered = after ? [...tabs].reverse() : tabs;
+    for (const { id } of ordered) {
       try {
-        await chrome.tabs.move(tab.id, { windowId, index: at ?? -1 });
-        moved.push(tab.id);
-        if (at !== undefined) at++;
+        const [tab, target] = await Promise.all([chrome.tabs.get(id), chrome.tabs.get(targetId)]);
+        const targetShifts = tab.windowId === target.windowId && tab.index < target.index;
+        const index = target.index + Number(after) - Number(targetShifts);
+        await chrome.tabs.move(id, { windowId: target.windowId, index });
+        moved.push(id);
       } catch {
-        failed.push(tab.id);
+        failed.push(id);
       }
     }
     return { moved, failed };
@@ -127,8 +130,9 @@ export function setupCardInteractions(app) {
     }
     if (target.type === 'group') {
       const tabs = app.groupTabs(target.group.id);
+      const foldLabel = target.group.collapsed ? '展开标签组' : '折叠标签组';
       return [
-        { label: target.group.collapsed ? '展开标签组' : '折叠标签组', run: () => void toggleCollapsed(target.group) },
+        { label: app.panelMode ? `在 Chrome 标签栏中${foldLabel}` : foldLabel, run: () => void toggleCollapsed(target.group) },
         { label: '移到新窗口', run: () => void moveGroup(target.group, undefined) },
         { label: '取消分组', run: () => void ungroup(tabs) },
         { label: '关闭组内标签页', danger: true, run: () => void app.closeTabs(tabs) },
@@ -231,55 +235,70 @@ export function setupCardInteractions(app) {
 
   function targetAt(element) {
     const groupTile = element.closest('.tile.native-group');
-    if (groupTile && !(dragged.kind === 'group' && Number(groupTile.dataset.itemKey.slice(6)) === dragged.group.id)) {
+    if (groupTile) {
+      if (dragged.kind === 'group') return;
       const group = app.nativeGroup(Number(groupTile.dataset.itemKey.slice(6)));
       if (group) return { type: 'group', group, element: groupTile };
     }
     const card = element.closest('.card');
-    if (card && card !== dragged.element.closest('.card')) {
+    if (card) {
       const tab = app.findTab(Number(card.querySelector('.tab-open')?.dataset.tabId));
+      if (dragged.kind === 'group' || dragged.tabs.some(({ id }) => id === tab?.id)) return;
       if (tab) return { type: 'position', tab, element: card };
     }
     const section = element.closest('.window');
-    return section ? { type: 'window', windowId: app.windowOfSection(section), element: section } : undefined;
+    if (!section) return;
+    const windowId = app.windowOfSection(section);
+    const changesWindow = dragged.kind === 'group' ? dragged.group.windowId !== windowId
+      : dragged.tabs.some((tab) => tab.windowId !== windowId);
+    if (changesWindow) return { type: 'window', windowId, element: section };
+  }
+
+  function isAfter(event, element) {
+    const bounds = element.getBoundingClientRect();
+    return app.panelMode ? event.clientY >= bounds.top + bounds.height / 2 : event.clientX >= bounds.left + bounds.width / 2;
   }
 
   groups.addEventListener('dragover', (event) => {
     if (!dragged) return;
     const target = targetAt(event.target);
-    if (!target || (dragged.kind === 'group' && target.type === 'position')) { clearDropTarget(); return; }
+    if (!target) { clearDropTarget(); return; }
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
     if (dropTarget?.element !== target.element) {
       clearDropTarget();
       dropTarget = target;
-      target.element.classList.add('drop-target');
+      if (target.type !== 'position' || !app.panelMode) target.element.classList.add('drop-target');
     }
-    const bounds = target.element.getBoundingClientRect();
-    const after = event.clientX >= bounds.left + bounds.width / 2;
-    target.element.classList.toggle('drop-before', target.type === 'position' && !after);
-    target.element.classList.toggle('drop-after', target.type === 'position' && after);
+    if (target.type === 'position') {
+      const after = isAfter(event, target.element);
+      target.element.classList.toggle('drop-before', !after);
+      target.element.classList.toggle('drop-after', after);
+    }
+  });
+  groups.addEventListener('dragleave', (event) => {
+    if (dropTarget && !dropTarget.element.contains(event.relatedTarget)) clearDropTarget();
   });
   groups.addEventListener('drop', (event) => {
     if (!dragged) return;
     event.preventDefault();
-    const target = dropTarget;
-    if (!target) return;
+    const target = targetAt(event.target);
+    if (!target) { endDrag(); return; }
     if (dragged.kind === 'group') {
-      if (target.type === 'window' && target.windowId !== dragged.group.windowId) void moveGroup(dragged.group, target.windowId);
+      void moveGroup(dragged.group, target.windowId);
       endDrag();
       return;
     }
     const tabs = dragged.tabs;
-    if (target.type === 'group' && !tabs.some((tab) => tab.id === target.group.id)) {
+    if (target.type === 'group') {
       void joinGroup(tabs, target.group);
     } else if (target.type === 'position') {
-      const after = target.element.classList.contains('drop-after');
+      const after = isAfter(event, target.element);
       void arrange(`已移动 ${tabs.length} 个标签页`, tabs, async () => {
-        const { moved, failed } = await moveToWindow(tabs, target.tab.windowId, target.tab.index + (after ? 1 : 0));
+        const { moved, failed } = await moveBesideTab(tabs, target.tab.id, after);
         return `${moved.length} 个标签页` + (failed.length ? ` · ${failed.length} 个未能移动` : '');
-      });
-    } else if (target.type === 'window' && tabs.some((tab) => tab.windowId !== target.windowId)) {
+      }, target.tab);
+    } else if (target.type === 'window') {
       void arrange(`已移动 ${tabs.length} 个标签页`, tabs, async () => {
         const { moved, failed } = await app.moveTabsToWindow(tabs, target.windowId);
         return `${moved.length} 个标签页` + (failed.length ? ` · ${failed.length} 个未能移动` : '');

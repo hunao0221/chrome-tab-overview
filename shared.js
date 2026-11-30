@@ -2,6 +2,7 @@ export const overviewUrl = chrome.runtime.getURL('overview.html');
 export const quickUrl = chrome.runtime.getURL('quick.html');
 export const websiteAccess = { origins: ['<all_urls>'] };
 export const autoPreviewKey = 'autoPreview';
+export const hoverPreviewKey = 'hoverPreview';
 export const passivePreviewSetting = 'while-visible';
 export const recentTabsKey = 'recentTabs';
 export const projectCollapsedKey = 'projectOpenCollapsed';

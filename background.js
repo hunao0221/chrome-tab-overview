@@ -174,7 +174,7 @@ async function openOverview(windowId) {
     const tab = activeTabs[0];
     if (source.type === 'normal' && !source.incognito && tab) rememberTab(Promise.resolve(tab.id));
     const url = `${overviewUrl}?source=${windowId}`;
-    const existing = views.find((view) => view.url?.split('?')[0] === overviewUrl);
+    const existing = views.find((view) => view.url?.split('?')[0] === overviewUrl && !new URL(view.url).searchParams.has('panel'));
     if (existing) {
       if (await focusView(existing, source, bounds)) {
         const ready = await withTimeout(chrome.runtime.sendMessage({ type: 'overview-source', windowId }), 1000).catch(() => false);
@@ -201,12 +201,13 @@ async function openOverview(windowId) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message?.type === 'open-overview' && sender.url?.split('?')[0] === quickUrl && Number.isInteger(message.windowId)) {
+  const page = sender.url?.split('?')[0];
+  if (message?.type === 'open-overview' && (page === quickUrl || page === overviewUrl) && Number.isInteger(message.windowId)) {
     void openOverview(message.windowId).then(() => respond(true), () => respond(false));
     return true;
   }
   const view = sender.tab;
-  if (message?.type !== 'overview-finish-switch' || sender.url?.split('?')[0] !== overviewUrl ||
+  if (message?.type !== 'overview-finish-switch' || page !== overviewUrl ||
     !view || !Number.isInteger(message.tabId) || message.tabId === view.id) return;
   void finishOverviewSwitch(view.id, message.tabId).then(respond, () => respond(false));
   return true;

@@ -1,4 +1,4 @@
-import { quickUrl, recentTabsKey } from './shared.js';
+import { hoverPreviewKey, quickUrl, recentTabsKey } from './shared.js';
 import { getPreview } from './preview-store.js';
 
 const sourceWindow = Number(new URLSearchParams(location.search).get('source'));
@@ -14,6 +14,7 @@ const previewMeta = previewPane.querySelector('.s');
 const objectUrls = new Map();
 let previewTab;
 let hoverTimer;
+let hoverPreviewEnabled = false;
 let tabs = [];
 let rows = [];
 let selected = 0;
@@ -86,7 +87,6 @@ function render() {
     return { tab, button };
   });
   selected = 0;
-  void showPreview(rows[0]?.tab);
   empty.hidden = rows.length > 0;
   empty.textContent = query ? '没有匹配的标签页。' : '没有打开的标签页。';
   count.textContent = query ? `${rows.length} / ${tabs.length}` : `${tabs.length} 个标签页`;
@@ -94,12 +94,13 @@ function render() {
 }
 
 function highlight(scroll = true) {
+  clearTimeout(hoverTimer);
   rows.forEach(({ button }, index) => {
     button.classList.toggle('is-selected', index === selected);
     button.setAttribute('aria-selected', String(index === selected));
   });
   if (scroll) rows[selected]?.button.scrollIntoView({ block: 'nearest' });
-  if (document.activeElement === input) void showPreview(rows[selected]?.tab);
+  void showPreview(rows[selected]?.tab);
 }
 
 // The pane follows the hovered row, or the keyboard selection while typing.
@@ -134,16 +135,29 @@ async function showPreview(tab) {
 }
 
 list.addEventListener('pointerover', (event) => {
+  if (!hoverPreviewEnabled || event.pointerType === 'touch') return;
   const button = event.target.closest('button[data-tab-id]');
-  if (!button) return;
+  if (!button || button.contains(event.relatedTarget)) return;
   const row = rows.find((item) => item.button === button);
   if (!row || row.tab === previewTab) return;
   clearTimeout(hoverTimer);
   hoverTimer = setTimeout(() => void showPreview(row.tab), 300);
 });
+list.addEventListener('pointerout', (event) => {
+  const button = event.target.closest('button[data-tab-id]');
+  if (button && !button.contains(event.relatedTarget)) clearTimeout(hoverTimer);
+});
 list.addEventListener('pointerleave', () => {
   clearTimeout(hoverTimer);
-  void showPreview(rows[selected]?.tab);
+  if (previewTab !== rows[selected]?.tab) void showPreview(rows[selected]?.tab);
+});
+
+chrome.storage.local.onChanged.addListener((changes) => {
+  if (!changes[hoverPreviewKey]) return;
+  hoverPreviewEnabled = changes[hoverPreviewKey].newValue !== false;
+  if (hoverPreviewEnabled) return;
+  clearTimeout(hoverTimer);
+  if (previewTab !== rows[selected]?.tab) void showPreview(rows[selected]?.tab);
 });
 
 async function switchTo(tab) {
@@ -183,4 +197,7 @@ for (const event of [chrome.tabs.onCreated, chrome.tabs.onRemoved, chrome.tabs.o
 }
 window.addEventListener('focus', () => void load().catch(console.warn));
 
+void chrome.storage.local.get({ [hoverPreviewKey]: true }).then((settings) => {
+  hoverPreviewEnabled = settings[hoverPreviewKey] !== false;
+}).catch(console.warn);
 void load().catch(console.warn);

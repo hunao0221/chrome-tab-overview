@@ -38,7 +38,18 @@ async function main() {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const { context, id, evaluate } = await launch();
+  let context;
+  try {
+    const browser = await launch();
+    context = browser.context;
+    await runTests({ ...browser, base });
+  } finally {
+    await context?.close();
+    server.close();
+  }
+}
+
+async function runTests({ context, id, evaluate, base }) {
   console.log('extension', id);
   await evaluate(`chrome.storage.local.set({ groupBySite: false })`);
 
@@ -57,7 +68,7 @@ async function main() {
     if (!page) throw new Error('overview page did not open');
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.locator('#count').filter({ hasText: /个标签页/ }).waitFor({ timeout: 10000 });
+    await page.locator('#count').filter({ hasText: /个标签页/ }).waitFor({ state: 'attached', timeout: 10000 });
     return page;
   };
   const row = (name) => page.locator('.project-item').filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
@@ -82,7 +93,7 @@ async function main() {
     await putPreview({ url, image: await canvas.convertToBlob({ type: 'image/webp' }), at: Date.now() });
   }, base + '/a2');
   await page.reload();
-  await page.locator('#count').filter({ hasText: /个标签页/ }).waitFor();
+  await page.locator('#count').filter({ hasText: /个标签页/ }).waitFor({ state: 'attached' });
   await page.waitForTimeout(600);
   const previewImage = page.locator(`.card:has(.tab-open[data-tab-id="${tabsA[1].id}"]) .preview img:not(.favicon)`);
   expect('overview shows the stored preview', await previewImage.isVisible() && (await previewImage.getAttribute('src')).startsWith('blob:'));
@@ -91,15 +102,23 @@ async function main() {
     && (await page.locator(`.card:has(.tab-open[data-tab-id="${tabsA[2].id}"]) .preview`).getAttribute('data-stale')) === 'true');
 
   // Context menu: pin from the card menu, then undo.
-  const drag = (source, target) => page.evaluate(([from, to]) => {
+  const drag = (source, target, { view = page, x = 0.8, y = 0.2 } = {}) => view.evaluate(([from, to, x, y]) => {
     const dataTransfer = new DataTransfer();
     const a = document.querySelector(from); const b = document.querySelector(to);
     a.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
     const rect = b.getBoundingClientRect();
-    b.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer, clientX: rect.left + rect.width * 0.8, clientY: rect.top + 8 }));
-    b.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, clientX: rect.left + rect.width * 0.8, clientY: rect.top + 8 }));
+    const point = { clientX: rect.left + rect.width * x, clientY: rect.top + rect.height * y };
+    b.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer, ...point }));
+    const destination = b.closest('.card') ?? b;
+    const before = destination.classList.contains('drop-before');
+    const after = destination.classList.contains('drop-after');
+    const outline = destination.classList.contains('drop-target');
+    const line = getComputedStyle(destination, before ? '::before' : '::after');
+    const horizontal = parseFloat(line.width) > parseFloat(line.height);
+    b.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, ...point }));
     a.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer }));
-  }, [source, target]);
+    return { before, after, outline, horizontal };
+  }, [source, target, x, y]);
   await page.locator(`.tab-open[data-tab-id="${tabsA[2].id}"]`).click({ button: 'right' });
   await page.locator('#card-menu button', { hasText: '固定' }).click();
   await page.locator('#close-toast').filter({ hasText: '已固定 1 个标签页' }).waitFor();
@@ -179,6 +198,10 @@ async function main() {
   await page.getByRole('button', { name: '项目', exact: true }).click();
   await row('项目A').locator('.project-update-button').waitFor({ state: 'visible' });
   expect('drift reported', /有 2 处变化/.test(await row('项目A').locator('.project-state').textContent()), await row('项目A').locator('.project-state').textContent());
+  expect('wide project rows keep their actions beside the details', await row('项目A').evaluate((item) => {
+    const launch = item.querySelector('.project-open').getBoundingClientRect();
+    return item.querySelector('.project-update-button').getBoundingClientRect().top < launch.bottom;
+  }));
   await row('项目A').locator('.project-update-button').click();
   await page.locator('#restore-project-status').filter({ hasText: '已用当前标签组更新' }).waitFor({ timeout: 10000 });
   await row('项目A').locator('.project-update-button').waitFor({ state: 'hidden' });
@@ -281,9 +304,23 @@ async function main() {
     await view.waitForLoadState();
     return view;
   };
+  const toolbarSize = (view) => view.locator('.toolbar').evaluate((bar) => {
+    const search = bar.querySelector('input');
+    const input = search.getBoundingClientRect();
+    const actions = bar.querySelector('.actions').getBoundingClientRect();
+    return {
+      height: bar.offsetHeight, searchWidth: Math.round(input.width),
+      fits: bar.scrollWidth <= bar.clientWidth && input.right < actions.left,
+      iconsOnly: [...bar.querySelectorAll('button:not([hidden])')].every((button) =>
+        button.querySelector('.toolbar-icon[aria-hidden="true"]') && !button.textContent.trim()
+        && button.title && button.getAttribute('aria-label')),
+    };
+  });
   expect('quick switch command registered', (await evaluate(`chrome.commands.getAll()`)).some((c) => c.name === 'open-quick-switch'));
   let quick = await openView(`chrome-extension://${id}/quick.html?source=${windowA.id}`, 680, 520);
   await quick.locator('#quick-list button').first().waitFor();
+  const quickToolbar = await toolbarSize(quick);
+  expect('quick switch uses the compact toolbar with labeled icons', quickToolbar.fits && quickToolbar.height === 44 && quickToolbar.iconsOnly);
   const quickTotal = await quick.locator('#quick-list button').count();
   const target = (await evaluate(`chrome.tabs.query({ windowId: ${windowA.id} })`)).find((t) => t.url.endsWith('/a3'));
   await quick.locator('#quick-search').fill('a3');
@@ -294,33 +331,145 @@ async function main() {
   await quick.locator('#quick-preview img').waitFor({ state: 'visible', timeout: 5000 });
   expect('hovering a row shows its screenshot in the side pane', (await quick.locator('#quick-preview img').getAttribute('src')).startsWith('blob:')
     && /a2/.test(await quick.locator('#quick-preview .t').textContent()), await quick.locator('#quick-preview .t').textContent());
+  const quickSelectedTitle = quick.locator('#quick-list button[aria-selected="true"] .quick-title');
+  const quickPreviewTitle = quick.locator('#quick-preview .t');
+  const selectedTitle = await quickSelectedTitle.textContent();
+  await evaluate('chrome.storage.local.set({ hoverPreview: false })');
+  await quickPreviewTitle.filter({ hasText: selectedTitle }).waitFor();
+  await quick.locator('#quick-search').hover();
+  await quick.locator('#quick-list button[aria-selected="false"]').first().hover();
+  await quick.waitForTimeout(450);
+  expect('disabling hover keeps the quick preview on the selection', (await quickPreviewTitle.textContent()) === selectedTitle);
+  await quick.keyboard.press('ArrowDown');
+  const nextTitle = await quickSelectedTitle.textContent();
+  await quickPreviewTitle.filter({ hasText: nextTitle }).waitFor();
+  expect('arrows still update the quick preview with hover disabled', nextTitle !== selectedTitle);
+  await evaluate('chrome.storage.local.remove("hoverPreview")');
   await quick.locator('#quick-search').fill('a3');
   await quick.waitForTimeout(300);
   expect('keyboard selection without a screenshot shows a placeholder', await quick.locator('.quick-preview-placeholder').isVisible()
     && /a3/.test(await quick.locator('#quick-preview .t').textContent()));
-  await quick.keyboard.press('Enter');
-  await quick.waitForEvent('close', { timeout: 10000 });
+  const closeQuickAfter = (action) => Promise.all([
+    quick.waitForEvent('close', { timeout: 10000 }),
+    action().catch((error) => { if (!quick.isClosed()) throw error; }),
+  ]);
+  await closeQuickAfter(() => quick.keyboard.press('Enter'));
   const switched = await evaluate(`chrome.tabs.query({ windowId: ${windowA.id}, active: true })`);
   expect('Enter switches to the tab and closes the switcher', switched[0]?.id === target.id);
   quick = await openView(`chrome-extension://${id}/quick.html?source=${windowA.id}`, 680, 520);
-  await quick.locator('#quick-overview').click();
-  await quick.waitForEvent('close', { timeout: 10000 });
+  await closeQuickAfter(() => quick.locator('#quick-overview').click());
   let overview;
   for (let i = 0; i < 100 && !(overview = context.pages().find((p) => p.url().includes('overview.html'))); i++) await sleep(100);
-  await overview.locator('#count').filter({ hasText: /个标签页/ }).waitFor();
+  await overview.locator('#count').filter({ hasText: /个标签页/ }).waitFor({ state: 'attached' });
   expect('总览 button opens the full overview', Boolean(overview));
+  const fullToolbar = await toolbarSize(overview);
+  expect('full overview shares the compact icon toolbar and shows counts outside it',
+    fullToolbar.height === quickToolbar.height && fullToolbar.iconsOnly && await overview.locator('.toolbar #count').count() === 0);
   await overview.close();
 
-  // 12. Side-panel mode: narrow layout, no close button, switching keeps the panel open.
+  // 12. Side-panel mode: direct overview entry, narrow layout, and switching keeps the panel open.
   const panel = await openView(`chrome-extension://${id}/overview.html?panel=1&source=${windowA.id}`, 380, 760);
-  await panel.locator('#count').filter({ hasText: /个标签页/ }).waitFor();
-  await panel.locator(`.tab-open[data-tab-id="${tabsA[1].id}"]`).hover();
+  await panel.locator('#count').filter({ hasText: /个标签页/ }).waitFor({ state: 'attached' });
+  await panel.setViewportSize({ width: 300, height: 760 });
+  const narrowToolbar = await toolbarSize(panel);
+  expect('the 300px side panel fits its actions on one row with room to search',
+    narrowToolbar.fits && narrowToolbar.iconsOnly && narrowToolbar.height === quickToolbar.height
+    && narrowToolbar.searchWidth >= 100, JSON.stringify(narrowToolbar));
+  const panelOverviewButton = panel.getByRole('button', { name: '打开完整总览' });
+  const [panelOverview] = await Promise.all([context.waitForEvent('page'), panelOverviewButton.click()]);
+  const overviewURL = `chrome-extension://${id}/overview.html?source=`;
+  await panelOverview.waitForURL(overviewURL + windowA.id);
+  await panelOverview.locator(`.window[data-window-id="${windowA.id}"]`).waitFor();
+  expect('the side panel opens a separate full overview for its own window', !panel.isClosed()
+    && await panelOverview.getByRole('button', { name: '打开完整总览' }).isHidden());
+  await evaluate(`chrome.runtime.sendMessage({ type: 'overview-source', windowId: ${movedWindow.id} })`);
+  await panelOverview.waitForURL(overviewURL + movedWindow.id);
+  await panelOverviewButton.click();
+  await panelOverview.waitForURL(overviewURL + windowA.id);
+  expect('opening again reuses the overview and leaves the panel source in place',
+    new URL(panel.url()).searchParams.get('source') === String(windowA.id)
+    && context.pages().filter((view) => view.url().startsWith(overviewURL)).length === 1);
+  await panelOverview.close();
+  await panel.setViewportSize({ width: 380, height: 760 });
+  const screenshotCard = panel.locator(`.tab-open[data-tab-id="${tabsA[1].id}"]`);
+  const compactThumbnail = screenshotCard.locator('.preview img[src^="blob:"]');
+  const showCards = panel.getByRole('button', { name: '切换到卡片视图' });
+  const showList = panel.getByRole('button', { name: '切换到列表视图' });
+  await showCards.waitFor();
+  const listHeight = (await screenshotCard.boundingBox()).height;
+  expect('the side panel defaults to compact rows with favicons', listHeight >= 34 && listHeight <= 38
+    && await screenshotCard.locator('.favicon').isVisible() && await compactThumbnail.isHidden(), String(listHeight));
+  expect('the active row is marked in the compact list', await panel.locator(`.tab-open[data-tab-id="${target.id}"]`).getAttribute('aria-current') === 'true');
+  await screenshotCard.hover();
   await panel.locator('#panel-preview img').waitFor({ state: 'visible', timeout: 5000 });
-  expect('hovering a card in the panel shows the pinned preview', (await panel.locator('#panel-preview img').getAttribute('src')).startsWith('blob:'));
+  expect('compact rows can still show screenshots on hover', (await panel.locator('#panel-preview img').getAttribute('src')).startsWith('blob:'));
+  await showCards.click();
+  await showList.waitFor();
+  await compactThumbnail.waitFor();
+  expect('the layout icon updates to show the available list view', await showList.getAttribute('data-icon') === 'list');
+  expect('switching to cards restores the in-row thumbnails', (await screenshotCard.boundingBox()).height > listHeight * 2);
+  await screenshotCard.hover();
+  await panel.locator('#panel-preview img').waitFor({ state: 'visible', timeout: 5000 });
+  expect('hovering a card in the panel shows its screenshot', (await panel.locator('#panel-preview img').getAttribute('src')).startsWith('blob:'));
   await panel.mouse.move(2, panel.viewportSize().height - 2);
   await panel.locator('#panel-preview').waitFor({ state: 'hidden', timeout: 5000 });
-  expect('leaving the list hides the pinned preview', (await panel.locator('#panel-preview').isHidden()));
-  expect('panel mode hides the close button', (await panel.evaluate(() => document.body.classList.contains('panel-mode') && document.querySelector('#close').hidden)) === true);
+  expect('leaving the list hides the preview', (await panel.locator('#panel-preview').isHidden()));
+
+  // A stationary pointer must keep its card and preview at either end of the list.
+  await panel.setViewportSize({ width: 380, height: 520 });
+  await panel.locator('#search').fill(base);
+  const searchCards = panel.locator('.search-results .tab-open');
+  await searchCards.nth(1).waitFor();
+  await panel.evaluate(() => {
+    const preview = document.querySelector('#panel-preview');
+    window.previewVisibilityChanges = [];
+    new MutationObserver(() => window.previewVisibilityChanges.push(!preview.hidden))
+      .observe(preview, { attributes: true, attributeFilter: ['hidden'] });
+  });
+  for (const [position, tabCard] of [['first', searchCards.first()], ['second', searchCards.nth(1)], ['last', searchCards.last()]]) {
+    await panel.mouse.move(2, 4);
+    await tabCard.scrollIntoViewIfNeeded();
+    await panel.evaluate(() => { window.previewVisibilityChanges.length = 0; });
+    const before = await tabCard.boundingBox();
+    await tabCard.hover();
+    await panel.waitForTimeout(1050);
+    const after = await tabCard.boundingBox();
+    const preview = await panel.locator('#panel-preview').boundingBox();
+    const visibilityChanges = await panel.evaluate(() => window.previewVisibilityChanges);
+    expect(`the ${position} card's preview opens once without shifting the list`,
+      JSON.stringify(visibilityChanges) === '[true]' && before.y === after.y, JSON.stringify(visibilityChanges));
+    expect(`the ${position} card's screenshot is visible beside its row`,
+      preview && preview.y >= 0 && preview.y + preview.height <= panel.viewportSize().height
+      && (preview.y >= after.y + after.height || preview.y + preview.height <= after.y)
+      && await panel.locator('#panel-preview img').isVisible()
+      && await panel.locator('#panel-preview .t').textContent() === await tabCard.getAttribute('title'));
+  }
+  expect('the last card is reached by scrolling', await panel.evaluate(() => window.scrollY > 0));
+  await panel.locator('#search').fill('');
+
+  const hoverSwitch = panel.getByRole('switch', { name: '悬停缩略图' });
+  await panel.getByRole('button', { name: '设置' }).click();
+  expect('hover previews are enabled by default', (await hoverSwitch.getAttribute('aria-checked')) === 'true');
+  await hoverSwitch.click();
+  await panel.locator('#hover-preview[aria-checked="false"]').waitFor();
+  await panel.reload();
+  await showList.waitFor();
+  await compactThumbnail.waitFor();
+  expect('the card layout persists after reopening the panel', await compactThumbnail.isVisible());
+  await panel.getByRole('button', { name: '设置' }).click();
+  await panel.locator('#hover-preview[aria-checked="false"]:enabled').waitFor();
+  await panel.getByRole('button', { name: '关闭设置' }).click();
+  await screenshotCard.hover();
+  await screenshotCard.locator('.preview img[src^="blob:"]').waitFor();
+  await panel.waitForTimeout(450);
+  expect('the disabled setting persists and keeps card thumbnails visible', await panel.locator('#panel-preview').isHidden());
+  await panel.getByRole('button', { name: '设置' }).click();
+  await hoverSwitch.click();
+  await panel.locator('#hover-preview[aria-checked="true"]').waitFor();
+  await panel.getByRole('button', { name: '关闭设置' }).click();
+  await screenshotCard.hover();
+  await panel.locator('#panel-preview img').waitFor({ state: 'visible' });
+
   const panelCard = panel.locator('.tab-open').nth(1);
   await panelCard.click();
   await panel.waitForTimeout(500);
@@ -335,11 +484,109 @@ async function main() {
   await panel.setViewportSize({ width: 300, height: 760 });
   await panel.waitForTimeout(300);
   await panel.screenshot({ path: '/tmp/to-e2e/panel-300.png' });
+
+  // Each group expands in place and keeps its disclosure state across a layout switch or search.
+  const groupHeader = (groupId) => panel.locator(`button.native-group[data-item-key="group:${groupId}"]`);
+  const groupMembers = (groupId) => panel.locator(`.panel-group:has(> button[data-item-key="group:${groupId}"]) .panel-group-tabs`);
+  const projectGroup = groupHeader(groupC[0].id);
+  const secondGroup = groupHeader(groupA[0].id);
+  await projectGroup.click();
+  await groupMembers(groupC[0].id).locator('.tab-open').nth(1).waitFor();
+  expect('a native group expands in place without changing the Chrome group', await screenshotCard.isVisible()
+    && await projectGroup.getAttribute('aria-expanded') === 'true'
+    && (await evaluate(`chrome.tabGroups.get(${groupC[0].id})`)).collapsed === true);
+  await secondGroup.click();
+  expect('two groups can be open at the same time', await groupMembers(groupC[0].id).isVisible() && await groupMembers(groupA[0].id).isVisible());
+  await showList.click();
+  await showCards.waitFor();
+  await panel.locator('#search').fill('c1');
+  await panel.locator('.search-results .tab-open').first().waitFor();
+  await panel.locator('#search').fill('');
+  expect('expanded groups survive layout changes and searching', await projectGroup.getAttribute('aria-expanded') === 'true'
+    && await secondGroup.getAttribute('aria-expanded') === 'true');
+  await projectGroup.press('Space');
+  expect('keyboard disclosure restores focus to the collapsed group header', await groupMembers(groupC[0].id).isHidden()
+    && await projectGroup.evaluate((button) => button === document.activeElement));
+
+  const groupSites = panel.getByRole('switch', { name: '按网站分组' });
+  await panel.getByRole('button', { name: '设置' }).click();
+  await groupSites.click();
+  await panel.getByRole('button', { name: '关闭设置' }).click();
+  const siteGroup = panel.locator(`.window[data-window-id="${windowA.id}"] .panel-group:has(> .site-group)`);
+  await siteGroup.locator('.site-group').click();
+  expect('website groups also expand inline', await siteGroup.locator('.panel-group-tabs .tab-open').count() > 1
+    && await projectGroup.isVisible());
+  await panel.getByRole('button', { name: '设置' }).click();
+  await groupSites.click();
+  await panel.getByRole('button', { name: '关闭设置' }).click();
+
+  // Verify the marker direction and the order in Chrome, including a multiple selection and undo.
+  const dragWindow = await evaluate(`chrome.windows.create({ url: ${JSON.stringify(Array.from({ length: 6 }, (_, i) => base + '/panel-' + i))}, focused: false })`);
+  const dragIds = (await evaluate(`chrome.tabs.query({ windowId: ${dragWindow.id} })`)).map(({ id }) => id);
+  const tabRow = (index) => `.tab-open[data-tab-id="${dragIds[index]}"]`;
+  const panelOrder = async () => (await evaluate(`chrome.tabs.query({ windowId: ${dragWindow.id} })`)).map(({ id }) => dragIds.indexOf(id)).join(',');
+  const undoDrag = async () => {
+    await panel.locator('#undo-close').click();
+    await panel.locator('#close-toast').filter({ hasText: '已撤销' }).waitFor();
+  };
+  await panel.locator(tabRow(5)).waitFor();
+  const upper = await drag(tabRow(1), tabRow(4), { view: panel, x: 0.8, y: 0.2 });
+  await panel.locator('#close-toast').filter({ hasText: '已移动 1 个标签页' }).waitFor();
+  expect('the upper half indicates and inserts before its row', upper.before && !upper.after && upper.horizontal
+    && await panelOrder() === '0,2,3,1,4,5');
+  await undoDrag();
+  const lower = await drag(tabRow(4), tabRow(1), { view: panel, x: 0.2, y: 0.8 });
+  await panel.locator('#close-toast').filter({ hasText: '已移动 1 个标签页' }).waitFor();
+  expect('the lower half indicates and inserts after its row', lower.after && !lower.before && lower.horizontal
+    && await panelOrder() === '0,1,4,2,3,5');
+  await undoDrag();
+  for (const index of [2, 4]) {
+    await panel.locator(tabRow(index)).hover();
+    await panel.locator(`.tab-select[data-tab-id="${dragIds[index]}"]`).check();
+  }
+  await drag(tabRow(2), tabRow(1), { view: panel });
+  await panel.locator('#close-toast').filter({ hasText: '已移动 2 个标签页' }).waitFor();
+  expect('multiple rows move together in their original relative order', await panelOrder() === '0,2,4,1,3,5');
+  await undoDrag();
+  expect('undo puts the selected rows back in their original positions', await panelOrder() === '0,1,2,3,4,5', await panelOrder());
+  await panel.locator('#clear-selection').click();
+
+  const dropGroup = await evaluate(`chrome.tabs.group({ tabIds: [${dragIds[4]}, ${dragIds[5]}], createProperties: { windowId: ${dragWindow.id} } })`);
+  const dropGroupRow = `button.native-group[data-item-key="group:${dropGroup}"]`;
+  await panel.locator(dropGroupRow).waitFor();
+  const groupFeedback = await drag(tabRow(3), dropGroupRow, { view: panel });
+  await panel.locator('#close-toast').filter({ hasText: '加入' }).waitFor();
+  expect('dropping onto a native group highlights it and joins the tab', groupFeedback.outline && !groupFeedback.before
+    && (await evaluate(`chrome.tabs.get(${dragIds[3]})`)).groupId === dropGroup);
+  expect('the compact layout fits a 300px panel', await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await panel.screenshot({ path: '/tmp/to-e2e/panel-list-300.png' });
+
+  // A live project with changes shows all four actions in the narrow panel.
+  const changedTab = await evaluate(`chrome.tabs.create({ windowId: ${windowA.id}, url: ${JSON.stringify(base + '/project-change')}, active: false })`);
+  await evaluate(`chrome.tabs.group({ tabIds: [${changedTab.id}], groupId: ${groupC[0].id} })`);
+  await panel.getByRole('button', { name: '项目', exact: true }).click();
+  const narrowProject = panel.locator('.project-item').filter({ hasText: '项目C' });
+  await narrowProject.locator('.project-update-button').waitFor();
+  const projectLayout = await narrowProject.evaluate((item) => {
+    const card = item.getBoundingClientRect();
+    const launch = item.querySelector('.project-open').getBoundingClientRect();
+    const meta = item.querySelector('.project-item-meta').getBoundingClientRect();
+    const actions = [...item.querySelectorAll('.control-button')].map((button) => button.getBoundingClientRect());
+    return {
+      detailsWidth: Math.round(meta.width),
+      stacked: actions.length === 3 && actions.every((button) => button.top >= launch.bottom
+        && button.left >= card.left && button.right <= card.right),
+    };
+  });
+  expect('narrow project rows give the details room and stack the actions below', projectLayout.stacked
+    && projectLayout.detailsWidth >= 130, JSON.stringify(projectLayout));
+  await panel.screenshot({ path: '/tmp/to-e2e/projects-panel-300.png' });
+  await narrowProject.getByRole('button', { name: '预览项目 项目C' }).click();
+  await panel.locator('#project-preview-title').filter({ hasText: '项目C' }).waitFor();
+  expect('the project preview and its update action remain available in the panel', await panel.locator('#update-project').isVisible());
   await panel.close();
 
   expect('no page errors', errors.length === 0, errors.join(' | ').slice(0, 600));
-  await context.close();
-  server.close();
 }
 
 main().catch((error) => {
@@ -348,4 +595,5 @@ main().catch((error) => {
 }).finally(() => {
   const failed = results.filter((r) => r.failed).length;
   console.log(`\n${results.length - failed}/${results.length} passed`);
+  if (failed) process.exitCode ||= 1;
 });

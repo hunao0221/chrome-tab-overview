@@ -267,7 +267,9 @@ export function setupProjectDialogs({ selection, currentWindowId, windowLabel, o
     sync.type = 'button';
     sync.title = `用当前标签组里的页面更新项目 ${item.name}`;
     sync.addEventListener('click', () => void refreshProject(item, sync));
-    row.append(launch, review, edit, sync);
+    const actions = text('div', '', 'project-item-actions');
+    actions.append(review, edit, sync);
+    row.append(launch, actions);
     rows.set(item.key, { item, node: row, launch, review, edit, update: sync, label, note, state });
     updateProjectRow(item);
     return row;

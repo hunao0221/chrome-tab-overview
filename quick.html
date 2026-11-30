@@ -11,12 +11,16 @@
   <script type="module" src="quick.js"></script>
 </head>
 <body>
-  <header class="quick-bar">
-    <label class="search quick-search">
-      <span class="search-icon" aria-hidden="true"></span>
-      <input type="search" id="quick-search" aria-label="搜索标签页" placeholder="标题、网址或标签组" autocomplete="off" spellcheck="false" autofocus>
-    </label>
-    <button id="quick-overview" class="control-button" type="button" title="打开完整总览">总览</button>
+  <header class="toolbar quick-bar">
+    <div class="search">
+      <label class="search-field">
+        <span class="search-icon" aria-hidden="true"></span>
+        <input type="search" id="quick-search" aria-label="搜索标签页" title="搜索标题、网址或标签组" placeholder="搜索标签页" autocomplete="off" spellcheck="false" autofocus>
+      </label>
+    </div>
+    <div class="actions">
+      <button id="quick-overview" class="icon-button" data-icon="overview" type="button" aria-label="打开完整总览" title="打开完整总览"><span class="toolbar-icon" aria-hidden="true"></span></button>
+    </div>
   </header>
   <ul id="quick-list" role="listbox" aria-label="标签页"></ul>
   <aside id="quick-preview" aria-hidden="true"><img alt="" hidden><span class="quick-preview-placeholder"></span><span class="t"></span><span class="s"></span></aside>

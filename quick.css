@@ -28,16 +28,7 @@ body {
 }
 #quick-preview .t { font-size: 13px; font-weight: 640; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #quick-preview .s { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.quick-bar {
-  display: flex;
-  flex: none;
-  gap: 8px;
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--glass);
-}
-.quick-search { flex: 1; min-width: 0; padding: 0 10px; }
-#quick-overview { min-height: 30px; padding: 0 10px; }
+.quick-bar { --toolbar-gutter: 12px; }
 #quick-list {
   flex: 1;
   min-height: 0;
