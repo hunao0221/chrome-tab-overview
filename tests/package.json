@@ -1,0 +1,7 @@
+{
+  "name": "chrome-tab-overview-tests",
+  "private": true,
+  "description": "End-to-end checks for the extension using the locally installed Google Chrome.",
+  "scripts": { "test": "node e2e.cjs" },
+  "devDependencies": { "playwright-core": "^1.65.1" }
+}

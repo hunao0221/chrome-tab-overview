@@ -1,23 +1,14 @@
 export const overviewUrl = chrome.runtime.getURL('overview.html');
+export const quickUrl = chrome.runtime.getURL('quick.html');
 export const websiteAccess = { origins: ['<all_urls>'] };
 export const autoPreviewKey = 'autoPreview';
 export const passivePreviewSetting = 'while-visible';
-export const previewKey = (tabId) => `preview:${tabId}`;
 export const recentTabsKey = 'recentTabs';
+export const projectCollapsedKey = 'projectOpenCollapsed';
+export const groupColors = { blue: '蓝色', grey: '灰色', red: '红色', yellow: '黄色', green: '绿色', pink: '粉色', purple: '紫色', cyan: '青色', orange: '橙色' };
 
 export function canPreview(tab) {
   return !tab.incognito && /^https?:\/\//.test(tab.url ?? '');
-}
-
-export function previewMatches(url, capturedUrl) {
-  if (!capturedUrl) return false;
-  if (url === capturedUrl) return true;
-  try {
-    const { origin } = new URL(url);
-    return origin !== 'null' && origin === new URL(capturedUrl).origin;
-  } catch {
-    return false;
-  }
 }
 
 export function browserWindows() {

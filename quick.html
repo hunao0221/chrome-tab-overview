@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>页间 · 快速切换</title>
+  <link rel="icon" href="icon-32.png">
+  <link rel="stylesheet" href="overview.css">
+  <link rel="stylesheet" href="quick.css">
+  <script type="module" src="quick.js"></script>
+</head>
+<body>
+  <header class="quick-bar">
+    <label class="search quick-search">
+      <span class="search-icon" aria-hidden="true"></span>
+      <input type="search" id="quick-search" aria-label="搜索标签页" placeholder="标题、网址或标签组" autocomplete="off" spellcheck="false" autofocus>
+    </label>
+    <button id="quick-overview" class="control-button" type="button" title="打开完整总览">总览</button>
+  </header>
+  <ul id="quick-list" role="listbox" aria-label="标签页"></ul>
+  <aside id="quick-preview" aria-hidden="true"><img alt="" hidden><span class="quick-preview-placeholder"></span><span class="t"></span><span class="s"></span></aside>
+  <p id="quick-empty" hidden></p>
+  <footer><span id="quick-count"></span><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 切换</span><span><kbd>Esc</kbd> 关闭</span></footer>
+</body>
+</html>

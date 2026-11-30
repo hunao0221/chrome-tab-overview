@@ -1,5 +1,7 @@
-import { autoPreviewKey, browserWindows, canPreview, overviewUrl, passivePreviewSetting,
-  previewKey, recentTabsKey, websiteAccess, withTimeout } from './shared.js';
+import { autoPreviewKey, browserWindows, canPreview, overviewUrl, passivePreviewSetting, quickUrl,
+  recentTabsKey, websiteAccess, withTimeout } from './shared.js';
+import { getPreview, putPreview } from './preview-store.js';
+import { handleGroupRemoved } from './project-instances.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let lastCapture = -Infinity;
@@ -13,8 +15,9 @@ let focusedWindowId;
 let recentTabs;
 let recentUpdates = Promise.resolve();
 
-chrome.action.onClicked.addListener((tab) => {
-  void openOverview(tab).catch(console.warn);
+chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+chrome.commands.onCommand.addListener((command) => {
+  if (command === 'open-quick-switch') void openQuickSwitch().catch(console.warn);
 });
 chrome.runtime.onStartup.addListener(initializeSession);
 chrome.runtime.onInstalled.addListener(initializeSession);
@@ -51,14 +54,14 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   }
   schedulePassivePreview();
 });
-chrome.tabs.onRemoved.addListener((tabId) => void chrome.storage.session.remove(previewKey(tabId)));
+// Current Chrome passes the TabGroup itself to onRemoved; older docs describe (removeInfo, group).
+// Window moves are not reported reliably, so liveProjectGroup refreshes windowId from tabGroups.get instead.
+chrome.tabGroups.onRemoved.addListener((first, second) =>
+  void handleGroupRemoved(first?.groupId ?? first?.id ?? second?.groupId).catch(console.warn));
 chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
   if ((change.status === 'complete' || change.url) && tab.status === 'complete' && tab.active && canPreview(tab)) {
     schedulePassivePreview();
   }
-});
-chrome.tabs.onReplaced.addListener((_added, removed) => {
-  void chrome.storage.session.remove(previewKey(removed));
 });
 
 function activeNormalTab(win) {
@@ -103,11 +106,9 @@ async function captureFocusedPreview() {
 
 async function updateVisiblePreview(tab, { passive = false, dispatched } = {}) {
   if (!canPreview(tab) || tab.status !== 'complete') return;
-  if (!passive) {
-    const key = previewKey(tab.id);
-    const cached = (await chrome.storage.session.get(key))[key];
-    if (cached?.url === tab.url && Date.now() - cached.at < 1500) return;
-  }
+  const cached = await getPreview(tab.url).catch(() => undefined);
+  // Passive captures only refresh a page whose screenshot is old; explicit captures may repeat within 1.5 s.
+  if (cached && Date.now() - cached.at < (passive ? 5 * 60 * 1000 : 1500)) return;
   await capturePreview(tab, { passive, dispatched });
 }
 
@@ -124,28 +125,60 @@ function overviewBounds(source) {
   return bounds;
 }
 
-async function openOverview(tab) {
+function viewBounds(source, width, height) {
+  const sourceWidth = source.width || width;
+  const sourceHeight = source.height || height;
+  const bounds = { width: Math.min(width, sourceWidth), height: Math.min(height, sourceHeight) };
+  if (Number.isFinite(source.left) && Number.isFinite(source.top)) {
+    bounds.left = Math.round(source.left + (sourceWidth - bounds.width) / 2);
+    bounds.top = Math.round(source.top + (sourceHeight - bounds.height) / 2);
+  }
+  return bounds;
+}
+
+async function createView(url, bounds) {
+  await chrome.windows.create({ url, type: 'popup', focused: true, ...bounds }).catch((error) => {
+    if (bounds.left === undefined) throw error;
+    return chrome.windows.create({ url, type: 'popup', focused: true, width: bounds.width, height: bounds.height });
+  });
+}
+
+async function focusView(existing, source, bounds) {
+  return existing.windowId === source.id || await chrome.windows.update(existing.windowId, { ...bounds, focused: true })
+    .catch(() => chrome.windows.update(existing.windowId, { focused: true }))
+    .catch(() => null);
+}
+
+async function openQuickSwitch() {
+  const source = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
+  if (!source || source.type !== 'normal' || source.incognito) return;
+  const url = `${quickUrl}?source=${source.id}`;
+  const bounds = viewBounds(source, 940, 560);
+  const views = await chrome.tabs.query({ windowType: 'popup' });
+  const existing = views.find((view) => view.url?.split('?')[0] === quickUrl);
+  if (existing) {
+    if (await focusView(existing, source, bounds) && existing.url !== url) await chrome.tabs.update(existing.id, { url }).catch(() => {});
+    return;
+  }
+  await createView(url, bounds);
+}
+
+async function openOverview(windowId) {
   if (overviewOpening) return;
   overviewOpening = true;
   clearTimeout(passiveTimer);
   try {
-    const [source, views] = await Promise.all([
-      chrome.windows.get(tab.windowId),
-      chrome.tabs.query({ windowType: 'popup' }),
-    ]);
+    const [source, views, activeTabs] = await Promise.all([
+      chrome.windows.get(windowId), chrome.tabs.query({ windowType: 'popup' }), chrome.tabs.query({ windowId, active: true })]);
     const bounds = overviewBounds(source);
-    if (source.type === 'normal' && !source.incognito) rememberTab(Promise.resolve(tab.id));
+    const tab = activeTabs[0];
+    if (source.type === 'normal' && !source.incognito && tab) rememberTab(Promise.resolve(tab.id));
+    const url = `${overviewUrl}?source=${windowId}`;
     const existing = views.find((view) => view.url?.split('?')[0] === overviewUrl);
     if (existing) {
-      const focused = existing.windowId === source.id || await chrome.windows.update(existing.windowId, { ...bounds, focused: true })
-        .catch(() => chrome.windows.update(existing.windowId, { focused: true }))
-        .catch(() => null);
-      if (focused) {
-        const windowId = source.type === 'normal' ? source.id : undefined;
-        const message = { type: 'overview-source', windowId };
-        const ready = await withTimeout(chrome.runtime.sendMessage(message), 1000).catch(() => false);
+      if (await focusView(existing, source, bounds)) {
+        const ready = await withTimeout(chrome.runtime.sendMessage({ type: 'overview-source', windowId }), 1000).catch(() => false);
         if (ready !== true) {
-          const url = windowId === undefined ? existing.url : `${overviewUrl}?source=${windowId}`;
           if (url === existing.url) await chrome.tabs.reload(existing.id);
           else await chrome.tabs.update(existing.id, { url });
         }
@@ -157,23 +190,21 @@ async function openOverview(tab) {
     // Give macOS a moment to start capturing the source window before the popup covers it.
     // The popup never waits for Chrome to return the screenshot or for cache writes.
     const dispatch = new Promise((resolve) => {
-      void updateVisiblePreview(tab, { dispatched: resolve }).catch(() => {}).finally(resolve);
+      if (tab) void updateVisiblePreview(tab, { dispatched: resolve }).catch(() => {}).finally(resolve);
+      else resolve();
     });
     await Promise.race([dispatch, pause(25)]);
-    const popup = {
-      url: `${overviewUrl}?source=${tab.windowId}`,
-      type: 'popup', focused: true,
-    };
-    await chrome.windows.create({ ...popup, ...bounds }).catch((error) => {
-      if (bounds.left === undefined) throw error;
-      return chrome.windows.create({ ...popup, width: bounds.width, height: bounds.height });
-    });
+    await createView(url, bounds);
   } finally {
     overviewOpening = false;
   }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type === 'open-overview' && sender.url?.split('?')[0] === quickUrl && Number.isInteger(message.windowId)) {
+    void openOverview(message.windowId).then(() => respond(true), () => respond(false));
+    return true;
+  }
   const view = sender.tab;
   if (message?.type !== 'overview-finish-switch' || sender.url?.split('?')[0] !== overviewUrl ||
     !view || !Number.isInteger(message.tabId) || message.tabId === view.id) return;
@@ -190,8 +221,8 @@ async function finishOverviewSwitch(viewId, tabId) {
 }
 
 chrome.runtime.onConnect.addListener((port) => {
-  const view = port.sender?.tab;
-  if (port.name !== 'overview' || !view || port.sender.url?.split('?')[0] !== overviewUrl) return;
+  // The overview page runs both as a popup tab and as the side panel, which has no tab.
+  if (port.name !== 'overview' || port.sender?.id !== chrome.runtime.id || port.sender.url?.split('?')[0] !== overviewUrl) return;
 
   port.onMessage.addListener(({ type }) => {
     if (type === 'start' && batch?.port !== port) {
@@ -240,14 +271,17 @@ async function runBatch(job) {
   let saved = 0;
   let done = 0;
   let total = 0;
+  let skippedDiscarded = 0;
   let error = false;
   try {
     if (!await chrome.permissions.contains(websiteAccess)) throw new Error('Missing website permission');
     const windows = await browserWindows();
-    const plans = windows.map((win) => ({
-      win,
-      targets: win.tabs.filter(canPreview),
-    }));
+    const plans = windows.map((win) => {
+      const candidates = win.tabs.filter(canPreview);
+      const targets = candidates.filter((tab) => !tab.discarded);
+      skippedDiscarded += candidates.length - targets.length;
+      return { win, targets };
+    });
     total = plans.reduce((sum, { targets }) => sum + targets.length, 0);
     report(job, { type: 'progress', done, total });
 
@@ -298,7 +332,7 @@ async function runBatch(job) {
     const next = nextBatch;
     nextBatch = undefined;
     batch = undefined;
-    report(job, { type: 'finished', saved, total, cancelled: job.cancelled, error });
+    report(job, { type: 'finished', saved, total, cancelled: job.cancelled, error, skippedDiscarded });
     if (next && !next.cancelled) startBatch(next);
     else if (next) report(next, { type: 'finished', saved: 0, total: 0, cancelled: true, error: false });
   }
@@ -355,30 +389,13 @@ async function captureActiveTab(tab, { job, passive, dispatched }) {
 async function storePreview(tab, screenshot) {
   const bytes = Uint8Array.from(atob(screenshot.split(',')[1]), (character) => character.charCodeAt(0));
   const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
-  const scale = Math.min(1, 480 / bitmap.width, 300 / bitmap.height);
+  const scale = Math.min(1, 960 / bitmap.width, 600 / bitmap.height);
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)),
     Math.max(1, Math.round(bitmap.height * scale)));
   canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.72 });
-  const previewBytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = '';
-  for (const byte of previewBytes) binary += String.fromCharCode(byte);
-  const current = await chrome.tabs.get(tab.id);
-  if (current.url !== tab.url || current.status !== 'complete') return false;
-  const entry = { url: tab.url, image: `data:${blob.type};base64,${btoa(binary)}`, at: Date.now() };
-  const key = previewKey(tab.id);
-  try {
-    await chrome.storage.session.set({ [key]: entry });
-  } catch (error) {
-    if (!/quota/i.test(error.message)) throw error;
-    const entries = Object.entries(await chrome.storage.session.get(null))
-      .filter(([key]) => key.startsWith('preview:')).sort((a, b) => a[1].at - b[1].at);
-    await chrome.storage.session.remove(entries.slice(0, Math.ceil(entries.length / 4)).map(([id]) => id));
-    await chrome.storage.session.set({ [key]: entry });
-  }
-  const latest = await chrome.tabs.get(tab.id).catch(() => null);
-  if (latest) return true;
-  await chrome.storage.session.remove(key);
-  return false;
+  const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 0.7 });
+  await putPreview({ url: tab.url, image: blob, at: Date.now() });
+  chrome.runtime.sendMessage({ type: 'preview-updated', url: tab.url }).catch(() => {});
+  return true;
 }

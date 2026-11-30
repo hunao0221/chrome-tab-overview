@@ -1,8 +1,12 @@
-import { autoPreviewKey, browserWindows, canPreview, passivePreviewSetting, previewKey, previewMatches,
-  recentTabsKey, websiteAccess, withTimeout } from './shared.js';
+import { autoPreviewKey, browserWindows, canPreview, groupColors, passivePreviewSetting,
+  projectCollapsedKey, recentTabsKey, websiteAccess, withTimeout } from './shared.js';
+import { getAllPreviews, getPreview } from './preview-store.js';
 import { closedSessionIds, findClosedSession, restoreAccess, restoreClosedTab } from './closed-tabs.js';
 import { assignTabGroup, duplicateGroups, moveTabsToWindow, protectedTab } from './tab-organization.js';
+import { listProjects, syncLinkedProject } from './projects.js';
+import { readInstances, reconcileProjectInstances } from './project-instances.js';
 import { setupProjectDialogs } from './project-dialogs.js';
+import { restoreArrangement, setupCardInteractions } from './card-interactions.js';
 
 const count = document.querySelector('#count');
 const readError = document.querySelector('#read-error');
@@ -10,6 +14,8 @@ const retryRead = document.querySelector('#retry-read');
 const search = document.querySelector('#search');
 const recentButton = document.querySelector('#recent-tab');
 const groups = document.querySelector('#groups');
+const cardMenu = document.querySelector('#card-menu');
+const newWindowDrop = document.querySelector('#new-window-drop');
 const bulkActions = document.querySelector('#bulk-actions');
 const bulkCount = document.querySelector('#bulk-count');
 const bulkDetail = document.querySelector('#bulk-detail');
@@ -51,6 +57,8 @@ const backgroundColor = document.querySelector('#background-color');
 const backgroundHelp = document.querySelector('#background-help');
 const resetBackground = document.querySelector('#reset-background');
 const groupSites = document.querySelector('#group-sites');
+const projectCollapsed = document.querySelector('#project-collapsed');
+const panelPreview = document.querySelector('#panel-preview');
 const escapeAction = document.querySelector('#escape-action');
 const generate = document.querySelector('#generate');
 const auto = document.querySelector('#auto');
@@ -69,10 +77,9 @@ const previousTabUnavailable = '先在 Chrome 里切换一次标签页，再打�
 const tabKey = (id) => `tab:${id}`;
 const siteKey = (windowId, site) => `site:${windowId}:${site}`;
 const groupKey = (id) => `group:${id}`;
-const groupColors = { blue: '蓝色', grey: '灰色', red: '红色', yellow: '黄色', green: '绿色', pink: '粉色', purple: '紫色', cyan: '青色', orange: '橙色' };
 
-const previews = new Map();
 const previewsByUrl = new Map();
+const previewsByOrigin = new Map();
 const previewSlots = new Map();
 const groupMosaics = new Map();
 const navigation = new Map();
@@ -80,7 +87,12 @@ const closingTabs = new Set();
 const selectedTabs = new Set();
 let windows = [];
 let nativeGroups = new Map();
-let sourceWindow = Number(new URLSearchParams(location.search).get('source'));
+const params = new URLSearchParams(location.search);
+// The same page also runs as Chrome's side panel, where it is not a tab and must not close itself.
+const panelMode = params.has('panel') || !await new Promise((resolve) => chrome.tabs.getCurrent(resolve));
+let sourceWindow = Number(params.get('source')) || (panelMode ? (await chrome.windows.getCurrent()).id : 0);
+document.body.classList.toggle('panel-mode', panelMode);
+closeOverview.hidden = panelMode;
 let renderedSourceWindow;
 let selectedKey;
 let selectionAnchor;
@@ -107,16 +119,107 @@ let removalRevision = 0;
 let lastRemovedTabId;
 let undoEntry;
 let undoTimer;
+let projectGroupKeys = new Map();
+let hoverTimer;
+let hoverHideTimer;
 
 const projects = setupProjectDialogs({
   selection: () => new Set(selectedOpenTabs().map((tab) => tab.id)),
   currentWindowId: () => windows.find((win) => win.id === sourceWindow)?.id,
-  onSaved: (name) => setNotice(`已保存项目「${name}」`),
+  windowLabel: (windowId) => {
+    const index = windows.findIndex((win) => win.id === windowId);
+    return index < 0 ? '其他窗口' : windowLabel(windows[index], index);
+  },
+  onSaved: (message) => setNotice(message),
   onRestoreState: (busy) => {
     updateControls();
     if (!busy) scheduleRefresh();
   },
   onOpened: (tabId) => void switchTo(tabId),
+});
+
+function panelPreviewShow(tab) {
+  const preview = tab && cachedPreview(tab.url);
+  const image = panelPreview.querySelector('img');
+  const placeholder = panelPreview.querySelector('.panel-preview-placeholder');
+  const win = tab && windows.find(({ id }) => id === tab.windowId);
+  panelPreview.querySelector('.t').textContent = tab?.title ?? '';
+  panelPreview.querySelector('.s').textContent = tab
+    ? [win && windowLabel(win, windows.indexOf(win)), domainFor(tab), tab.active ? '当前页' : ''].filter(Boolean).join(' · ') : '';
+  if (!preview) {
+    image.hidden = true;
+    image.removeAttribute('src');
+    placeholder.hidden = false;
+    placeholder.textContent = tab ? '暂无截图' : '';
+  } else {
+    image.src = preview.image;
+    image.hidden = false;
+    placeholder.hidden = true;
+  }
+  panelPreview.hidden = !tab;
+}
+
+function panelPreviewHide() {
+  clearTimeout(hoverHideTimer);
+  hoverHideTimer = setTimeout(() => panelPreviewShow(), 120);
+}
+
+if (panelMode) {
+  groups.addEventListener('pointerover', (event) => {
+    const control = event.target.closest('.tab-open');
+    if (!control) return;
+    const tab = findTab(Number(control.dataset.tabId));
+    clearTimeout(hoverHideTimer);
+    if (tab) {
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => panelPreviewShow(tab), 300);
+    }
+  });
+  groups.addEventListener('pointerleave', () => {
+    clearTimeout(hoverTimer);
+    panelPreviewHide();
+  });
+}
+
+function findTab(tabId) {
+  return windows.flatMap((win) => win.tabs).find((tab) => tab.id === tabId);
+}
+
+function describeTile(tile) {
+  if (!tile || duplicatesView) return undefined;
+  if (tile.classList.contains('tab-open')) {
+    const tab = findTab(Number(tile.dataset.tabId));
+    return tab && { type: 'tab', tab };
+  }
+  if (tile.classList.contains('native-group')) {
+    const group = nativeGroups.get(Number(tile.dataset.itemKey.slice(6)));
+    return group && { type: 'group', group };
+  }
+  const key = tile.dataset.itemKey ?? '';
+  if (!tile.classList.contains('site-group') || !key.startsWith('site:')) return undefined;
+  const [windowId, site] = key.slice(5).split(/:(.+)/);
+  const win = windows.find(({ id }) => id === Number(windowId));
+  const tabs = win?.tabs.filter((tab) => !hasNativeGroup(tab) && siteFor(tab) === site) ?? [];
+  return tabs.length ? { type: 'site', tabs } : undefined;
+}
+
+function selectOnly(tabs) {
+  selectedTabs.clear();
+  for (const tab of tabs) selectedTabs.add(tab.id);
+  selectionAnchor = undefined;
+  refreshSelection();
+}
+
+setupCardInteractions({
+  groups, menu: cardMenu, dropZone: newWindowDrop, selectedTabs, busy: bulkOperationInProgress,
+  describeTile, findTab, nativeGroup: (id) => nativeGroups.get(id), groupTitle: nativeGroupTitle,
+  groupTabs: (groupId) => windows.flatMap((win) => win.tabs).filter((tab) => tab.groupId === groupId),
+  windowOfSection: (section) => Number(section.dataset.windowId), selectedTabsInOrder: selectedOpenTabs,
+  syncProjectForGroup: (groupId) => syncLinkedProject(groupId).then((updated) => { if (updated) projects.refresh(updated); return updated; }),
+  selectTabs: selectOnly, openGroupDialog, pushUndo, scheduleRefresh, setNotice, moveTabsToWindow, assignTabGroup,
+  closeTabs: (tabs) => closeTabsForUndo({ tabs, protectedCount: 0, duplicateKept: 0 }),
+  closeOthers: (tab) => closeTabsForUndo({ tabs: (windows.find(({ id }) => id === tab.windowId)?.tabs ?? [])
+    .filter((item) => item.id !== tab.id), protectedCount: 0, duplicateKept: 0 }),
 });
 
 function focusSearchIfIdle() {
@@ -136,8 +239,10 @@ document.addEventListener('visibilitychange', () => {
 });
 
 chrome.storage.session.onChanged.addListener((changes) => {
-  if (!changes[recentTabsKey]) return;
-  applyRecentTabs(changes[recentTabsKey].newValue ?? []);
+  if (changes[recentTabsKey]) applyRecentTabs(changes[recentTabsKey].newValue ?? []);
+  if (!changes.projectInstances) return;
+  projectGroupKeys = new Map(Object.entries(changes.projectInstances.newValue ?? {}).map(([key, { groupId }]) => [groupId, key]));
+  if (hasReadTabs && phase !== 'scanning' && phase !== 'stopping' && !bulkOperationInProgress()) render();
 });
 
 function applyRecentTabs(tabs) {
@@ -150,14 +255,15 @@ function applyRecentTabs(tabs) {
 function connect() {
   const connection = chrome.runtime.connect({ name: 'overview' });
   port = connection;
-  connection.onMessage.addListener(({ type, done, total, saved, cancelled, error }) => {
+  connection.onMessage.addListener(({ type, done, total, saved, cancelled, error, skippedDiscarded }) => {
     if (type === 'progress' && phase === 'scanning') {
       setNotice(`正在生成缩略图 ${done} / ${total}…`, 'scanning');
     }
     if (type === 'finished') {
+      const skipped = skippedDiscarded ? ` · 跳过 ${skippedDiscarded} 个休眠标签页` : '';
       const message = error ? '生成缩略图时出错，可以再试一次。'
         : cancelled ? `已停止，保存了 ${saved} 张缩略图。`
-        : `已生成 ${saved} / ${total} 张网页缩略图。`;
+        : `已生成 ${saved} / ${total} 张网页缩略图。${skipped}`;
       setNotice(message);
       if (pendingTab !== undefined) {
         const tabId = pendingTab;
@@ -334,26 +440,33 @@ function element(tag, className, text = '') {
   return node;
 }
 
-function rebuildPreviewIndex() {
-  previewsByUrl.clear();
-  for (const preview of previews.values()) {
-    const latest = previewsByUrl.get(preview.url);
-    if (!latest || preview.at > latest.at) previewsByUrl.set(preview.url, preview);
+function originOf(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
   }
 }
 
-function cachedPreview(tabId, url) {
-  const ownPreview = previews.get(previewKey(tabId));
-  if (ownPreview?.url === url) return ownPreview;
-  return previewsByUrl.get(url) ?? (previewMatches(url, ownPreview?.url) ? ownPreview : undefined);
+function rememberPreview(entry) {
+  const preview = { ...entry, blob: entry.image, image: URL.createObjectURL(entry.image) };
+  previewsByUrl.set(preview.url, preview);
+  const origin = originOf(preview.url);
+  const latest = previewsByOrigin.get(origin);
+  if (origin && (!latest || latest.at <= preview.at)) previewsByOrigin.set(origin, preview);
+  return preview;
+}
+
+// Exact matches first; otherwise the newest screenshot of the same site, shown as a stale preview.
+function cachedPreview(url) {
+  return previewsByUrl.get(url) ?? previewsByOrigin.get(originOf(url));
 }
 
 function setImage(tabId) {
   const slot = previewSlots.get(tabId);
   if (!slot) return;
-  const preview = cachedPreview(tabId, slot.url);
-  slot.element.dataset.stale = String(Boolean(preview &&
-    (preview.url !== slot.url || preview !== previews.get(previewKey(tabId)))));
+  const preview = cachedPreview(slot.url);
+  slot.element.dataset.stale = String(Boolean(preview && preview.url !== slot.url));
   if (!preview) {
     slot.image.hidden = true;
     slot.image.removeAttribute('src');
@@ -361,6 +474,38 @@ function setImage(tabId) {
     slot.image.src = preview.image;
     slot.image.hidden = false;
   }
+}
+
+function applyPreviewUpdate(url) {
+  const affected = new Set([url, originOf(url)]);
+  return getPreview(url).then((entry) => {
+    if (entry) rememberPreview(entry);
+    else {
+      previewsByUrl.delete(url);
+      const origin = originOf(url);
+      if (previewsByOrigin.get(origin)?.url === url) {
+        previewsByOrigin.delete(origin);
+        for (const preview of previewsByUrl.values()) rememberPreview(preview);
+      }
+    }
+    for (const [tabId, slot] of previewSlots) {
+      if (affected.has(slot.url) || affected.has(originOf(slot.url))) setImage(tabId);
+    }
+    for (const [mosaic, tabs] of groupMosaics) {
+      if (tabs.some((tab) => affected.has(tab.url) || affected.has(originOf(tab.url)))) showMosaicPreviews(mosaic, tabs);
+    }
+  }).catch(() => {});
+}
+
+function favicon(tab, size) {
+  const image = element('img', 'favicon');
+  image.alt = '';
+  image.width = image.height = size;
+  image.decoding = 'async';
+  image.hidden = true;
+  image.src = `${chrome.runtime.getURL('_favicon/')}?pageUrl=${encodeURIComponent(tab.url)}&size=${size}`;
+  image.addEventListener('load', () => { image.hidden = false; });
+  return image;
 }
 
 function previewFor(tab, fallback) {
@@ -379,12 +524,31 @@ function previewFor(tab, fallback) {
   return preview;
 }
 
+const cardCache = new Map();
+let renderStamp = 0;
+
 function addCard(tab, grid, windowLabel, note) {
   const domain = domainFor(tab);
   const title = tab.title || domain;
+  const group = hasNativeGroup(tab) ? nativeGroups.get(tab.groupId) : undefined;
+  const signature = JSON.stringify([title, domain, windowLabel, note, tab.url, tab.active,
+    group && [nativeGroupTitle(group), group.color]]);
+  const cached = cardCache.get(`${tab.id}:${Boolean(windowLabel)}`);
+  if (cached?.signature === signature) {
+    cached.stamp = renderStamp;
+    cached.navigation.checkbox.checked = selectedTabs.has(tab.id);
+    cached.card.classList.toggle('is-checked', cached.navigation.checkbox.checked);
+    cached.navigation.button.classList.remove('is-selected');
+    grid.append(cached.card);
+    navigation.set(tabKey(tab.id), cached.navigation);
+    previewSlots.set(tab.id, cached.slot);
+    setImage(tab.id);
+    return;
+  }
   const card = element('div', 'card');
   const button = element('button', 'tile tab-open');
   button.type = 'button';
+  button.draggable = true;
   button.dataset.tabId = tab.id;
   button.dataset.itemKey = tabKey(tab.id);
   button.title = title;
@@ -407,20 +571,29 @@ function addCard(tab, grid, windowLabel, note) {
 
   const details = element('span', 'details');
   const subtitle = element('span', 'hostname', windowLabel ? `${domain} · ${windowLabel}` : domain);
-  if (windowLabel && hasNativeGroup(tab)) {
-    const group = nativeGroups.get(tab.groupId);
+  if (windowLabel && group) {
     const label = element('span', 'native-group-label', nativeGroupTitle(group));
-    label.dataset.groupColor = group?.color ?? 'grey';
+    label.dataset.groupColor = group.color ?? 'grey';
     subtitle.append(' · ', label);
   }
   if (tab.active) subtitle.append(element('span', 'marker', ' · 当前标签页'));
   if (windowLabel) subtitle.title = subtitle.textContent;
-  details.append(element('span', 'tab-title', title), subtitle);
+  const heading = element('span', 'tab-title', title);
+  heading.title = title;
+  if (canPreview(tab)) heading.prepend(favicon(tab, 16));
+  details.append(heading, subtitle);
   if (note) details.append(element('span', 'duplicate-note', note));
   button.append(previewFor(tab, title), details);
   card.append(button, closeButton, checkbox);
   grid.append(card);
-  navigation.set(tabKey(tab.id), { button, closeButton, checkbox });
+  const navigationEntry = { button, closeButton, checkbox };
+  navigation.set(tabKey(tab.id), navigationEntry);
+  cardCache.set(`${tab.id}:${Boolean(windowLabel)}`, { card, signature, stamp: renderStamp,
+    navigation: navigationEntry, slot: previewSlots.get(tab.id) });
+}
+
+function pruneCardCache() {
+  for (const [key, entry] of cardCache) if (entry.stamp !== renderStamp) cardCache.delete(key);
 }
 
 function selectedOpenTabs() {
@@ -534,7 +707,7 @@ function selectTabs(tabId, extend) {
 }
 
 function showMosaicPreviews(mosaic, tabs) {
-  const hasPreview = (tab) => Boolean(cachedPreview(tab.id, tab.url));
+  const hasPreview = (tab) => Boolean(cachedPreview(tab.url));
   const representatives = [...tabs].sort((a, b) => Number(b.active) - Number(a.active) ||
     Number(hasPreview(b)) - Number(hasPreview(a)));
   for (const tab of tabs) previewSlots.delete(tab.id);
@@ -546,12 +719,14 @@ function addGroupCard(entry, grid) {
   const native = groupId !== undefined;
   const group = nativeGroups.get(groupId);
   const title = native ? nativeGroupTitle(group) : site;
+  const isProject = native && projectGroupKeys.has(groupId);
   const button = element('button', native ? 'tile native-group' : 'tile site-group');
   button.type = 'button';
+  button.draggable = true;
   button.dataset.itemKey = key;
   if (native) button.dataset.groupColor = group?.color ?? 'grey';
-  button.title = title;
-  button.setAttribute('aria-label', `查看 ${title} 的 ${tabs.length} 个标签页`);
+  button.title = isProject ? `${title} · 项目` : title;
+  button.setAttribute('aria-label', `查看 ${title} 的 ${tabs.length} 个标签页${isProject ? '，项目标签组' : ''}`);
 
   const mosaic = element('span', 'site-mosaic');
   mosaic.setAttribute('aria-hidden', 'true');
@@ -560,6 +735,7 @@ function addGroupCard(entry, grid) {
 
   const details = element('span', 'details');
   const subtitle = element('span', 'hostname', `${tabs.length} 个标签页`);
+  if (isProject) subtitle.append(element('span', 'marker', ' · 项目'));
   if (tabs.some((tab) => tab.active)) subtitle.append(element('span', 'marker', ' · 含当前页'));
   const arrow = element('span', 'site-arrow');
   arrow.setAttribute('aria-hidden', 'true');
@@ -729,6 +905,7 @@ function updateRecentControl(show) {
 
 function render(focusKey, scrollTop) {
   if (!hasReadTabs) return;
+  renderStamp++;
   const focused = document.activeElement;
   const focusedKey = focused?.dataset.itemKey;
   const focusedIndex = navigation.has(focusedKey) ? [...navigation.keys()].indexOf(focusedKey) : -1;
@@ -754,6 +931,7 @@ function render(focusKey, scrollTop) {
   const matchedCount = duplicatesView ? addDuplicateResults(fragment, query) : query ? addSearchResults(fragment, query) : total;
   for (const [index, win] of (duplicatesView || query ? [] : windows).entries()) {
     const section = element('section', 'window');
+    section.dataset.windowId = win.id;
     const header = element('div', 'window-header');
     header.append(element('h2', '', windowLabel(win, index)), element('span', '', `${win.tabs.length} 个标签页`));
     const grid = element('div', 'grid');
@@ -780,6 +958,8 @@ function render(focusKey, scrollTop) {
   }
 
   groups.replaceChildren(fragment);
+  pruneCardCache();
+  document.body.toggleAttribute('data-large', total > 60);
   duplicatesTools.hidden = !duplicatesView;
   renderedSourceWindow = sourceWindow;
   updateBulkControls();
@@ -825,6 +1005,11 @@ async function switchTo(tabId) {
   switchingTab = true;
   try {
     await chrome.tabs.update(tabId, { active: true });
+    if (panelMode) {
+      const { windowId } = await chrome.tabs.get(tabId);
+      await chrome.windows.update(windowId, { focused: true });
+      return;
+    }
     const finished = await chrome.runtime.sendMessage({ type: 'overview-finish-switch', tabId }).catch(() => false);
     if (finished || window.closed) return;
 
@@ -967,11 +1152,13 @@ async function moveSelectedTabs(event) {
   refreshSelection();
   updateControls();
   updateCloseToast();
+  const snapshot = await Promise.all(tabs.map((tab) => chrome.tabs.get(tab.id).catch(() => null)));
   const { moved, failed, pinFailures } = await moveTabsToWindow(tabs, destination);
   const result = [`已移动 ${moved.length} 个标签页`];
   if (failed.length) result.push(`${failed.length} 个未能移动`);
   if (pinFailures) result.push(`${pinFailures} 个的固定状态未能保留`);
-  await finishTabArrangement(failed, moveSelected, result.join(' · '));
+  await finishTabArrangement(failed, moveSelected, result.join(' · '), () =>
+    restoreArrangement(snapshot.filter((tab) => tab && moved.includes(tab.id))));
 }
 
 function groupingPlan() {
@@ -1036,33 +1223,47 @@ async function groupSelectedTabs(event) {
   refreshSelection();
   updateControls();
   updateCloseToast();
+  const snapshot = await Promise.all(tabs.map((tab) => chrome.tabs.get(tab.id).catch(() => null)));
   const { joined, failed, pinned, appearanceFailed, destinationChanged } = await assignTabGroup(tabs, target);
+  const synced = joined && group ? await syncLinkedProject(group.id).catch(() => undefined) : undefined;
+  if (synced) projects.refresh(synced);
   const result = [destinationChanged ? '目标标签组已变化，请重新选择' : `已将 ${joined} 个标签页加入标签组`];
+  if (synced) result.push(`已更新项目「${synced.name}」`);
   if (alreadyPinned + pinned) result.push(`${alreadyPinned + pinned} 个固定标签页保留原位`);
   if (failed.length) result.push(`${failed.length} 个未能加入`);
   if (appearanceFailed) result.push('组名或颜色未能更新');
-  await finishTabArrangement(failed, groupSelected, result.join(' · '));
+  await finishTabArrangement(failed, groupSelected, result.join(' · '), () =>
+    restoreArrangement(snapshot.filter(Boolean)));
 }
 
-async function finishTabArrangement(failed, retryButton, message) {
+async function finishTabArrangement(failed, retryButton, message, restore) {
   selectedTabs.clear();
   for (const id of failed) selectedTabs.add(id);
   selectionAnchor = undefined;
   batchAction = undefined;
   await refresh();
   refreshSelection();
-  updateCloseToast();
-  setNotice(message);
+  if (restore && !failed.length) pushUndo(message, restore);
+  else {
+    updateCloseToast();
+    setNotice(message);
+  }
   (retryButton.disabled || !failed.length ? search : retryButton).focus({ preventScroll: true });
+}
+
+function pushUndo(message, restore) {
+  undoEntry = { records: [], canEnable: false, batch: true, message, restored: false, restoredCount: 0, restore };
+  updateCloseToast();
+  scheduleCloseToast();
 }
 
 function updateCloseToast() {
   closeToast.hidden = !undoEntry;
-  closeToast.toggleAttribute('data-batch', Boolean(undoEntry?.batch));
+  closeToast.toggleAttribute('data-batch', Boolean(undoEntry?.batch) && !undoEntry?.restore);
   if (!undoEntry) return;
   closeMessage.textContent = undoEntry.message;
   closeMessage.title = undoEntry.message;
-  undoClose.textContent = undoEntry.batch ? '撤销整批' : '撤销';
+  undoClose.textContent = undoEntry.batch && !undoEntry.restore ? '撤销整批' : '撤销';
   undoClose.hidden = Boolean(undoEntry.restored);
   enableRestore.hidden = !undoEntry.canEnable || Boolean(undoEntry.restored);
   undoClose.disabled = Boolean(batchAction || undoEntry.busy);
@@ -1109,6 +1310,22 @@ undoClose.addEventListener('click', async () => {
   if (!entry || entry.busy || entry.restored || batchAction || closingTabs.size) return;
   entry.busy = true;
   updateCloseToast();
+  if (entry.restore) {
+    try {
+      entry.message = await entry.restore() ?? '已撤销';
+      entry.restored = true;
+    } catch {
+      entry.message = '无法撤销，请重试。';
+    } finally {
+      entry.busy = false;
+      if (undoEntry === entry) {
+        updateCloseToast();
+        scheduleCloseToast();
+      }
+      scheduleRefresh();
+    }
+    return;
+  }
   const remaining = [];
   try {
     for (const record of entry.records) {
@@ -1186,8 +1403,8 @@ function confirmAccess(automatic) {
   approve.textContent = automatic ? '授权并开启' : autoEnabled ? '开始批量生成' : '授权并生成';
   const message = automatic
     ? '正常浏览时会为当前网页留下缩略图，存于本次 Chrome 会话。Chrome 会提示可读取和更改所有网站数据，关闭自动模式时会撤销权限。'
-    : autoEnabled ? '批量生成会短暂切换各窗口里的标签页以截图，结束后会恢复。'
-      : '批量生成会短暂切换各窗口里的标签页。Chrome 会提示可读取和更改所有网站数据，结束后会撤销权限。';
+    : autoEnabled ? '批量生成会短暂切换各窗口里的标签页以截图，结束后会恢复。休眠中的标签页会跳过。'
+      : '批量生成会短暂切换各窗口里的标签页，休眠中的标签页会跳过。Chrome 会提示可读取和更改所有网站数据，结束后会撤销权限。';
   setNotice(message, 'confirm', true);
   approve.focus();
 }
@@ -1300,6 +1517,13 @@ groupSites.addEventListener('click', () => {
   void chrome.storage.local.set({ [groupingPreference]: groupingEnabled })
     .catch(() => setNotice('无法保存分组偏好。', phase, true));
 });
+
+projectCollapsed.addEventListener('click', () => {
+  const enabled = projectCollapsed.getAttribute('aria-checked') !== 'true';
+  projectCollapsed.setAttribute('aria-checked', String(enabled));
+  void chrome.storage.local.set({ [projectCollapsedKey]: enabled })
+    .catch(() => setNotice('无法保存项目偏好。', phase, true));
+});
 function updateSearch() {
   selectedKey = undefined;
   const searching = Boolean(search.value.trim());
@@ -1364,7 +1588,7 @@ document.addEventListener('keydown', (event) => {
       updateSearch();
     } else if (duplicatesView) leaveDuplicates();
     else if (openGroup) returnToWindow();
-    else window.close();
+    else if (!panelMode) window.close();
     return;
   }
   if (settingsDialog.open) return;
@@ -1414,45 +1638,37 @@ chrome.tabs.onUpdated.addListener((_id, change) => {
     change.pinned !== undefined || change.audible !== undefined) scheduleRefresh();
 });
 
+let previewUpdates = new Set();
+let previewsLoading = true;
+chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type !== 'preview-updated' || typeof message.url !== 'string') return;
+  if (previewsLoading) previewUpdates.add(message.url);
+  else void applyPreviewUpdate(message.url);
+});
+
 async function loadPreviewCache() {
-  let changedDuringLoad = new Set();
-  chrome.storage.session.onChanged.addListener((changes) => {
-    const affectedUrls = new Set();
-    for (const [key, { oldValue, newValue }] of Object.entries(changes)) {
-      if (!key.startsWith('preview:')) continue;
-      changedDuringLoad?.add(key);
-      if (oldValue) affectedUrls.add(oldValue.url);
-      if (newValue) {
-        affectedUrls.add(newValue.url);
-        previews.set(key, newValue);
-      } else {
-        previews.delete(key);
-      }
-    }
-    if (!affectedUrls.size) return;
-    rebuildPreviewIndex();
-    for (const [tabId, slot] of previewSlots) {
-      if (changes[previewKey(tabId)] || affectedUrls.has(slot.url)) setImage(tabId);
-    }
-  });
-  const existing = await chrome.storage.session.get(null);
-  for (const [key, preview] of Object.entries(existing)) {
-    if (key.startsWith('preview:') && !changedDuringLoad.has(key)) previews.set(key, preview);
-  }
-  changedDuringLoad = undefined;
-  if (!previews.size) return;
-  rebuildPreviewIndex();
+  for (const entry of await getAllPreviews().catch(() => [])) rememberPreview(entry);
+  previewsLoading = false;
+  for (const url of previewUpdates) void applyPreviewUpdate(url);
+  previewUpdates = new Set();
   for (const [mosaic, tabs] of groupMosaics) showMosaicPreviews(mosaic, tabs);
   for (const id of previewSlots.keys()) setImage(id);
 }
 
+async function loadProjectInstances() {
+  await reconcileProjectInstances(await listProjects());
+  projectGroupKeys = new Map(Object.entries(await readInstances()).map(([key, { groupId }]) => [groupId, key]));
+  if (hasReadTabs) render();
+}
+
 async function loadSettings() {
-  const defaults = { [autoPreviewKey]: null, [groupingPreference]: true, [backgroundPreference]: null };
+  const defaults = { [autoPreviewKey]: null, [groupingPreference]: true, [backgroundPreference]: null, [projectCollapsedKey]: false };
   const settings = await chrome.storage.local.get(defaults);
   const groupingChanged = groupingEnabled !== settings[groupingPreference];
   groupingEnabled = settings[groupingPreference];
   groupSites.setAttribute('aria-checked', String(groupingEnabled));
   groupSites.disabled = false;
+  projectCollapsed.setAttribute('aria-checked', String(settings[projectCollapsedKey] === true));
   applyBackgroundTint(settings[backgroundPreference]);
   backgroundColor.disabled = false;
   if (groupingChanged) render();
@@ -1475,6 +1691,7 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
 });
 
 void loadSettings().catch(console.warn);
+void loadProjectInstances().catch(console.warn);
 void chrome.storage.session.get({ [recentTabsKey]: [] }).then((session) => {
   if (recentTabs === undefined) applyRecentTabs(session[recentTabsKey]);
 }).catch(console.warn);

@@ -73,7 +73,10 @@
     <button id="select-duplicates" class="control-button" type="button">选择建议关闭项</button>
     <button id="merge-duplicates" class="control-button" type="button" title="保留建议项，关闭可合并的重复标签页"></button>
   </section>
+  <aside id="panel-preview" aria-hidden="true" hidden><img alt="" hidden><span class="panel-preview-placeholder"></span><span class="t"></span><span class="s"></span></aside>
   <main id="groups" aria-label="已打开的标签页"></main>
+  <div id="card-menu" role="menu" aria-label="标签页操作" hidden></div>
+  <div id="new-window-drop" hidden>拖到这里，移到新窗口</div>
   <p id="empty" hidden></p>
   <div id="close-toast" hidden>
     <span id="close-message" role="status" aria-live="polite"></span>
@@ -104,6 +107,13 @@
             <p id="group-sites-help">将尚未分组的同网站标签合在一起显示。</p>
           </div>
           <button id="group-sites" class="setting-switch" type="button" role="switch" aria-checked="false" aria-labelledby="group-sites-label" aria-describedby="group-sites-help" disabled></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <h3 id="project-collapsed-label">打开项目时折叠</h3>
+            <p id="project-collapsed-help">项目标签组以折叠状态打开，不切换到项目里的页面。</p>
+          </div>
+          <button id="project-collapsed" class="setting-switch" type="button" role="switch" aria-checked="false" aria-labelledby="project-collapsed-label" aria-describedby="project-collapsed-help"></button>
         </div>
         <div class="setting-row">
           <div>
@@ -178,6 +188,10 @@
       <h2 id="save-project-title">保存为项目</h2>
       <label for="project-name">项目名称</label>
       <input id="project-name" type="text" autocomplete="off" maxlength="72" required autofocus>
+      <label for="project-color">标签组颜色</label>
+      <select id="project-color">
+        <option value="">Chrome 默认</option>
+      </select>
       <p id="save-project-status" class="project-status" role="status"></p>
       <div class="action-buttons">
         <button id="cancel-save-project" class="control-button" type="button">取消</button>
@@ -188,8 +202,8 @@
   <dialog id="projects-dialog" class="action-dialog" aria-labelledby="projects-title">
     <header class="projects-header">
       <button id="back-projects" class="control-button" type="button" hidden>← 返回</button>
-      <h2 id="projects-title">项目快照</h2>
-      <button id="close-projects" class="icon-button" type="button" aria-label="关闭项目快照" title="关闭项目快照" autofocus>×</button>
+      <h2 id="projects-title">项目</h2>
+      <button id="close-projects" class="icon-button" type="button" aria-label="关闭项目" title="关闭项目" autofocus>×</button>
     </header>
     <div class="project-destination" role="group" aria-labelledby="project-destination-label">
       <span id="project-destination-label">打开到</span>
@@ -208,6 +222,7 @@
     <footer id="project-footer" hidden>
       <p id="restore-project-status" class="project-status" role="status"></p>
       <button id="edit-preview-project" class="control-button" type="button">编辑</button>
+      <button id="update-project" class="control-button" type="button" title="用当前标签组里的页面替换项目快照" hidden>更新项目</button>
       <button id="restore-project" class="control-button" type="button">恢复到新窗口</button>
     </footer>
   </dialog>

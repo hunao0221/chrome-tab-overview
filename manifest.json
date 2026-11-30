@@ -2,11 +2,33 @@
   "manifest_version": 3,
   "name": "页间 · 标签页总览",
   "description": "按窗口和网站浏览 Chrome 标签页，支持搜索、切换和关闭。",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "minimum_chrome_version": "123",
-  "permissions": ["tabs", "activeTab", "storage", "tabGroups"],
-  "optional_permissions": ["sessions"],
-  "optional_host_permissions": ["<all_urls>"],
+  "permissions": [
+    "tabs",
+    "activeTab",
+    "storage",
+    "tabGroups",
+    "favicon",
+    "sidePanel",
+    "bookmarks"
+  ],
+  "optional_permissions": [
+    "sessions"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "_favicon/*"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
   "incognito": "not_allowed",
   "icons": {
     "16": "icon-16.png",
@@ -26,13 +48,17 @@
     "type": "module"
   },
   "commands": {
-    "_execute_action": {
+    "open-quick-switch": {
       "suggested_key": {
         "default": "Alt+Shift+Z"
-      }
+      },
+      "description": "快速切换标签页"
     }
   },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'; img-src 'self' data:; style-src 'self'; base-uri 'none';"
+  },
+  "side_panel": {
+    "default_path": "overview.html"
   }
 }
