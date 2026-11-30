@@ -93,13 +93,16 @@ async function runTests({ context, id, evaluate, base }) {
     await putPreview({ url, image: await canvas.convertToBlob({ type: 'image/webp' }), at: Date.now() });
   }, base + '/a2');
   await page.reload();
-  await page.locator('#count').filter({ hasText: /个标签页/ }).waitFor({ state: 'attached' });
-  await page.waitForTimeout(600);
-  const previewImage = page.locator(`.card:has(.tab-open[data-tab-id="${tabsA[1].id}"]) .preview img:not(.favicon)`);
-  expect('overview shows the stored preview', await previewImage.isVisible() && (await previewImage.getAttribute('src')).startsWith('blob:'));
-  const neighbour = page.locator(`.card:has(.tab-open[data-tab-id="${tabsA[2].id}"]) .preview img:not(.favicon)`);
-  expect('same-site tabs borrow the newest screenshot marked 上次预览', await neighbour.isVisible()
-    && (await page.locator(`.card:has(.tab-open[data-tab-id="${tabsA[2].id}"]) .preview`).getAttribute('data-stale')) === 'true');
+  const previewImage = card(tabsA[1].id).locator('.preview img:not(.favicon)');
+  await previewImage.waitFor({ state: 'visible', timeout: 10000 });
+  const previewSource = await previewImage.getAttribute('src');
+  expect('overview shows the stored preview', previewSource?.startsWith('blob:'));
+  const neighbourPreview = card(tabsA[2].id).locator('.preview');
+  const neighbourImage = neighbourPreview.locator('img:not(.favicon)');
+  await neighbourImage.waitFor({ state: 'visible', timeout: 10000 });
+  expect('same-site tabs borrow the newest screenshot marked 上次预览',
+    (await neighbourImage.getAttribute('src')) === previewSource
+    && (await neighbourPreview.getAttribute('data-stale')) === 'true');
 
   // Context menu: pin from the card menu, then undo.
   const drag = (source, target, { view = page, x = 0.8, y = 0.2 } = {}) => view.evaluate(([from, to, x, y]) => {
