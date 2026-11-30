@@ -1,5 +1,5 @@
 import { autoPreviewKey, browserWindows, canPreview, overviewUrl, passivePreviewSetting,
-  previewKey, recentTabsKey, websiteAccess } from './shared.js';
+  previewKey, recentTabsKey, websiteAccess, withTimeout } from './shared.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let lastCapture = -Infinity;
@@ -137,12 +137,18 @@ async function openOverview(tab) {
     if (source.type === 'normal' && !source.incognito) rememberTab(Promise.resolve(tab.id));
     const existing = views.find((view) => view.url?.split('?')[0] === overviewUrl);
     if (existing) {
-      if (existing.windowId === source.id) return;
-      const focused = await chrome.windows.update(existing.windowId, { ...bounds, focused: true })
+      const focused = existing.windowId === source.id || await chrome.windows.update(existing.windowId, { ...bounds, focused: true })
         .catch(() => chrome.windows.update(existing.windowId, { focused: true }))
         .catch(() => null);
       if (focused) {
-        await chrome.runtime.sendMessage({ type: 'overview-source', windowId: source.id }).catch(() => {});
+        const windowId = source.type === 'normal' ? source.id : undefined;
+        const message = { type: 'overview-source', windowId };
+        const ready = await withTimeout(chrome.runtime.sendMessage(message), 1000).catch(() => false);
+        if (ready !== true) {
+          const url = windowId === undefined ? existing.url : `${overviewUrl}?source=${windowId}`;
+          if (url === existing.url) await chrome.tabs.reload(existing.id);
+          else await chrome.tabs.update(existing.id, { url });
+        }
         return;
       }
     }

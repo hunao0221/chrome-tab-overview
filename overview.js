@@ -1,9 +1,12 @@
 import { autoPreviewKey, browserWindows, canPreview, passivePreviewSetting, previewKey, previewMatches,
-  recentTabsKey, websiteAccess } from './shared.js';
+  recentTabsKey, websiteAccess, withTimeout } from './shared.js';
 import { closedSessionIds, findClosedSession, restoreAccess, restoreClosedTab } from './closed-tabs.js';
 import { assignTabGroup, duplicateGroups, moveTabsToWindow, protectedTab } from './tab-organization.js';
+import { setupProjectDialogs } from './project-dialogs.js';
 
 const count = document.querySelector('#count');
+const readError = document.querySelector('#read-error');
+const retryRead = document.querySelector('#retry-read');
 const search = document.querySelector('#search');
 const recentButton = document.querySelector('#recent-tab');
 const groups = document.querySelector('#groups');
@@ -17,6 +20,8 @@ const moveDialog = document.querySelector('#move-dialog');
 const moveDestination = document.querySelector('#move-destination');
 const confirmMove = document.querySelector('#confirm-move');
 const groupSelected = document.querySelector('#group-selected');
+const saveProject = document.querySelector('#save-project');
+const openProjects = document.querySelector('#open-projects');
 const groupDialog = document.querySelector('#group-dialog');
 const groupDestination = document.querySelector('#group-destination');
 const groupWindow = document.querySelector('#group-window');
@@ -28,9 +33,14 @@ const groupCrossingList = document.querySelector('#group-crossing-list');
 const newGroupFields = document.querySelector('#new-group-fields');
 const confirmGroup = document.querySelector('#confirm-group');
 const findDuplicates = document.querySelector('#find-duplicates');
+const duplicateRecommendation = document.querySelector('#duplicate-recommendation');
+const duplicateRecommendationCount = document.querySelector('#duplicate-recommendation-count');
+const reviewDuplicates = document.querySelector('#review-duplicates');
+const mergeFromOverview = document.querySelector('#merge-from-overview');
 const duplicatesTools = document.querySelector('#duplicates-tools');
 const leaveDuplicatesButton = document.querySelector('#leave-duplicates');
 const selectDuplicates = document.querySelector('#select-duplicates');
+const mergeDuplicates = document.querySelector('#merge-duplicates');
 const closeOverview = document.querySelector('#close');
 const empty = document.querySelector('#empty');
 const settingsButton = document.querySelector('#open-settings');
@@ -84,6 +94,10 @@ let groupingEnabled = true;
 let pendingTab;
 let switchingTab = false;
 let refreshTimer;
+let refreshRevision = 0;
+let readingTabs = false;
+let refreshQueued = false;
+let hasReadTabs = false;
 let phase = 'idle';
 let port;
 let autoEnabled = false;
@@ -94,33 +108,44 @@ let lastRemovedTabId;
 let undoEntry;
 let undoTimer;
 
+const projects = setupProjectDialogs({
+  selection: () => new Set(selectedOpenTabs().map((tab) => tab.id)),
+  currentWindowId: () => windows.find((win) => win.id === sourceWindow)?.id,
+  onSaved: (name) => setNotice(`已保存项目「${name}」`),
+  onRestoreState: (busy) => {
+    updateControls();
+    if (!busy) scheduleRefresh();
+  },
+  onOpened: (tabId) => void switchTo(tabId),
+});
+
 function focusSearchIfIdle() {
   const active = document.activeElement;
-  if (!settingsDialog.open && !moveDialog.open && !groupDialog.open && (active === document.body || active === document.documentElement)) {
+  if (!settingsDialog.open && !moveDialog.open && !groupDialog.open && !projects.open &&
+    (active === document.body || active === document.documentElement)) {
     search.focus({ preventScroll: true });
   }
 }
 
-window.addEventListener('focus', focusSearchIfIdle);
-
-chrome.runtime.onMessage.addListener((message) => {
-  if (message?.type !== 'overview-source' || !Number.isInteger(message.windowId)) return;
-  if (!settingsDialog.open && !moveDialog.open && !groupDialog.open) search.focus({ preventScroll: true });
-  if (message.windowId === sourceWindow) return;
-  sourceWindow = message.windowId;
-  const url = new URL(location.href);
-  url.searchParams.set('source', sourceWindow);
-  history.replaceState(null, '', url);
+window.addEventListener('focus', () => {
+  focusSearchIfIdle();
   scheduleRefresh();
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) scheduleRefresh();
 });
 
 chrome.storage.session.onChanged.addListener((changes) => {
   if (!changes[recentTabsKey]) return;
-  recentTabs = changes[recentTabsKey].newValue ?? [];
+  applyRecentTabs(changes[recentTabsKey].newValue ?? []);
+});
+
+function applyRecentTabs(tabs) {
+  recentTabs = tabs;
   if (!windows.length || phase === 'scanning' || phase === 'stopping' || bulkOperationInProgress()) return;
   if (search.value.trim() || duplicatesView) render();
   else updateRecentControl(!openGroup);
-});
+}
 
 function connect() {
   const connection = chrome.runtime.connect({ name: 'overview' });
@@ -173,6 +198,8 @@ function updateControls() {
   auto.setAttribute('aria-checked', String(autoEnabled));
   generate.disabled = phase !== 'idle' || bulkBusy || !windows.some((win) => win.tabs.some(canPreview));
   findDuplicates.disabled = phase !== 'idle' || bulkBusy;
+  openProjects.disabled = phase !== 'idle' || bulkBusy;
+  projects.syncDestination();
   closeOverview.disabled = bulkBusy;
   updateBulkControls();
   if (moveDialog.open) updateMoveButton();
@@ -182,20 +209,69 @@ function updateControls() {
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
   if (phase === 'scanning' || phase === 'stopping' || bulkOperationInProgress()) return;
+  if (readingTabs) {
+    refreshQueued = true;
+    return;
+  }
   refreshTimer = setTimeout(() => void refresh(), 90);
 }
 
 async function refresh() {
+  clearTimeout(refreshTimer);
+  if (phase === 'scanning' || phase === 'stopping' || bulkOperationInProgress()) return;
+  const revision = ++refreshRevision;
+  readingTabs = true;
+  refreshQueued = false;
+  const retryHadFocus = document.activeElement === retryRead;
+  retryRead.disabled = true;
+  let currentGroups;
+  let applied = false;
+  void readNativeGroups().then((result) => {
+    currentGroups = result;
+    if (applied && result && revision === refreshRevision) applyWindows(windows, result);
+  }).catch(console.warn);
   try {
-    const [currentWindows, currentGroups] = await Promise.all([browserWindows(), readNativeGroups()]);
+    const currentWindows = await readWindows();
+    if (revision !== refreshRevision) return;
+    hasReadTabs = true;
     applyWindows(currentWindows, currentGroups);
-  } catch {
-    setNotice('暂时无法读取标签页，请重新打开总览。');
+    applied = true;
+    readError.hidden = true;
+    if (retryHadFocus) focusSearchIfIdle();
+  } catch (error) {
+    if (revision !== refreshRevision) return;
+    console.warn(error);
+    if (!hasReadTabs) count.textContent = '读取失败';
+    readError.hidden = false;
+    retryRead.disabled = false;
+    if (retryHadFocus && document.activeElement === document.body) retryRead.focus();
+  } finally {
+    if (revision === refreshRevision) {
+      readingTabs = false;
+      if (refreshQueued) scheduleRefresh();
+    }
   }
 }
 
-function readNativeGroups() {
-  return chrome.tabGroups.query({}).catch(() => null);
+retryRead.addEventListener('click', () => void refresh());
+
+async function readWindows() {
+  try {
+    return await withTimeout(browserWindows(), 1500);
+  } catch {
+    const tabs = await withTimeout(chrome.tabs.query({ windowType: 'normal' }), 1500);
+    const byWindow = new Map();
+    for (const tab of tabs) {
+      if (tab.incognito) continue;
+      if (!byWindow.has(tab.windowId)) byWindow.set(tab.windowId, []);
+      byWindow.get(tab.windowId).push(tab);
+    }
+    return Array.from(byWindow, ([id, tabs]) => ({ id, tabs: tabs.sort((a, b) => a.index - b.index) }));
+  }
+}
+
+async function readNativeGroups() {
+  return chrome.tabGroups?.query({});
 }
 
 function applyWindows(currentWindows, currentGroups) {
@@ -352,7 +428,7 @@ function selectedOpenTabs() {
 }
 
 function bulkOperationInProgress() {
-  return Boolean(batchAction || (undoEntry?.batch && undoEntry.busy));
+  return Boolean(batchAction || projects.restoring || (undoEntry?.batch && undoEntry.busy));
 }
 
 function closeSelectionPlan(tabs) {
@@ -369,6 +445,36 @@ function closeSelectionPlan(tabs) {
   return { tabs: targets, protectedCount, duplicateKept: closable.length - targets.length, keepers };
 }
 
+function recommendedDuplicates(groups) {
+  const keepers = new Map();
+  let groupCount = 0;
+  for (const { url, entries } of groups) {
+    const [keeper, ...copies] = entries;
+    const candidates = copies.filter(({ tab }) => !protectedTab(tab));
+    if (candidates.length) groupCount++;
+    for (const { tab } of candidates) keepers.set(tab.id, { id: keeper.tab.id, url });
+  }
+  return { keepers, groupCount };
+}
+
+function updateMergeControls(disabled) {
+  const atOverview = !duplicatesView && !openGroup && !search.value.trim();
+  const groups = duplicatesView?.visible ?? (atOverview ? duplicateGroups(windows, recentTabs) : []);
+  const { keepers, groupCount } = recommendedDuplicates(groups);
+  const total = keepers.size;
+  duplicateRecommendation.hidden = !atOverview || !total;
+  if (!duplicateRecommendation.hidden) {
+    duplicateRecommendationCount.textContent = `${groupCount} 组重复网页 · 可合并 ${total} 个标签页`;
+  }
+  reviewDuplicates.disabled = disabled;
+  selectDuplicates.disabled = !total || disabled;
+  for (const button of [mergeFromOverview, mergeDuplicates]) {
+    button.hidden = !total || selectedTabs.size > 0;
+    button.disabled = !total || disabled || selectedTabs.size > 0;
+    button.textContent = `合并 ${total} 个`;
+  }
+}
+
 function updateBulkControls() {
   const visible = selectedTabs.size > 0 || Boolean(batchAction);
   const hadFocus = bulkActions.contains(document.activeElement);
@@ -376,7 +482,8 @@ function updateBulkControls() {
     : duplicatesView ? '返回总览' : openGroup ? '返回窗口' : '关闭';
   bulkActions.hidden = !visible;
   document.body.toggleAttribute('data-bulk-selection', visible);
-  selectDuplicates.disabled = !duplicatesView?.visible.length || bulkOperationInProgress();
+  const disabled = bulkOperationInProgress() || closingTabs.size > 0 || Boolean(undoEntry?.busy) || phase !== 'idle';
+  updateMergeControls(disabled);
   if (!visible) {
     if (hadFocus) search.focus({ preventScroll: true });
     return;
@@ -392,11 +499,11 @@ function updateBulkControls() {
     ?? `已选 ${tabs.length} 个标签页`;
   bulkDetail.hidden = !details.length;
   bulkDetail.textContent = details.join(' · ');
-  const disabled = Boolean(batchAction) || closingTabs.size > 0 || Boolean(undoEntry?.busy) || phase !== 'idle';
   closeSelected.textContent = `关闭 ${plan.tabs.length} 个`;
   closeSelected.disabled = !plan.tabs.length || disabled;
   moveSelected.disabled = !tabs.length || disabled;
-  groupSelected.disabled = !tabs.length || disabled;
+  groupSelected.disabled = !chrome.tabGroups || !tabs.length || disabled;
+  saveProject.disabled = !tabs.length || disabled;
   clearSelection.disabled = Boolean(batchAction);
 }
 
@@ -548,7 +655,7 @@ function addDuplicateResults(fragment, query) {
     header.append(address, element('span', '', `${entries.length} 个标签页`));
     const grid = element('div', 'grid');
     entries.forEach(({ tab, win, windowIndex }, index) => {
-      const note = tab.pinned ? '已固定 · 保留' : tab.audible ? '播放中 · 保留' : index === 0 ? '建议保留' : '';
+      const note = tab.pinned ? '已固定 · 保留' : tab.audible ? '播放中 · 保留' : index === 0 ? '建议保留' : '可合并';
       addCard(tab, grid, windowLabel(win, windowIndex), note);
     });
     section.append(header, grid);
@@ -572,7 +679,8 @@ function showDuplicates() {
     setNotice();
     render(undefined, 0);
   }
-  settingsDialog.close();
+  if (settingsDialog.open) settingsDialog.close();
+  else leaveDuplicatesButton.focus({ preventScroll: true });
 }
 
 function leaveDuplicates() {
@@ -620,6 +728,7 @@ function updateRecentControl(show) {
 }
 
 function render(focusKey, scrollTop) {
+  if (!hasReadTabs) return;
   const focused = document.activeElement;
   const focusedKey = focused?.dataset.itemKey;
   const focusedIndex = navigation.has(focusedKey) ? [...navigation.keys()].indexOf(focusedKey) : -1;
@@ -771,7 +880,22 @@ async function closeTab(tabId) {
 
 async function closeSelectedTabs() {
   if (closeSelected.disabled) return;
-  const plan = closeSelectionPlan(selectedOpenTabs());
+  await closeTabsForUndo(closeSelectionPlan(selectedOpenTabs()));
+}
+
+async function mergeRecommendedTabs() {
+  const button = duplicatesView ? mergeDuplicates : mergeFromOverview;
+  if (button.disabled) return;
+  const groups = duplicatesView?.visible ?? duplicateGroups(windows, recentTabs);
+  const { keepers } = recommendedDuplicates(groups);
+  const tabs = windows.flatMap((win) => win.tabs.filter(({ id }) => keepers.has(id)));
+  if (!tabs.length) return;
+  await closeTabsForUndo({ tabs, keepers, protectedCount: 0, duplicateKept: 0 }, true);
+  const nextFocus = duplicatesView ? leaveDuplicatesButton : duplicateRecommendation.hidden ? search : reviewDuplicates;
+  nextFocus.focus({ preventScroll: true });
+}
+
+async function closeTabsForUndo(plan, merging = false) {
   batchAction = 'close';
   updateControls();
   refreshSelection();
@@ -797,7 +921,7 @@ async function closeSelectedTabs() {
   updateControls();
   const details = [kept ? `保留 ${kept} 个固定或播放中的标签页` : '',
     duplicateKept ? `跳过 ${duplicateKept} 个仅剩或网址已变化的标签页` : '', failed ? `${failed} 个未能关闭` : ''].filter(Boolean);
-  const message = [`已关闭 ${records.length} 个标签页`, ...details].join(' · ');
+  const message = [merging ? `已合并 ${records.length} 个重复标签页` : `已关闭 ${records.length} 个标签页`, ...details].join(' · ');
   if (records.length) {
     undoEntry = { records: records.reverse(), canEnable: records.some(({ canEnable }) => canEnable), batch: true,
       replacementWindows: new Map(), message, restoredCount: 0 };
@@ -1120,6 +1244,7 @@ settingsButton.addEventListener('click', () => {
   settingsDialog.showModal();
   settingsButton.setAttribute('aria-expanded', 'true');
 });
+openProjects.addEventListener('click', () => void projects.openList());
 document.querySelector('#close-settings').addEventListener('click', () => settingsDialog.close());
 settingsDialog.addEventListener('click', (event) => {
   if (event.target === settingsDialog) settingsDialog.close();
@@ -1135,7 +1260,7 @@ settingsDialog.addEventListener('close', () => {
     if (phase === 'confirm' || phase === 'idle') setNotice();
     else overviewNotice.append(notice);
   }
-  (duplicatesView ? leaveDuplicatesButton : settingsButton).focus({ preventScroll: true });
+  if (!projects.open) (duplicatesView ? leaveDuplicatesButton : settingsButton).focus({ preventScroll: true });
 });
 
 function dismissSettings() {
@@ -1187,6 +1312,9 @@ function updateSearch() {
 search.addEventListener('input', updateSearch);
 recentButton.addEventListener('click', () => void switchTo(previousTabId));
 findDuplicates.addEventListener('click', showDuplicates);
+reviewDuplicates.addEventListener('click', showDuplicates);
+mergeFromOverview.addEventListener('click', () => void mergeRecommendedTabs());
+mergeDuplicates.addEventListener('click', () => void mergeRecommendedTabs());
 leaveDuplicatesButton.addEventListener('click', leaveDuplicates);
 selectDuplicates.addEventListener('click', () => {
   if (selectDuplicates.disabled) return;
@@ -1222,7 +1350,7 @@ groups.addEventListener('click', (event) => {
   } else void switchTo(tabId);
 });
 document.addEventListener('keydown', (event) => {
-  if (moveDialog.open || groupDialog.open || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (moveDialog.open || groupDialog.open || projects.open || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     if (event.repeat) return;
@@ -1263,8 +1391,8 @@ document.addEventListener('keydown', (event) => {
 
 for (const event of [chrome.tabs.onCreated, chrome.tabs.onMoved,
   chrome.tabs.onAttached, chrome.tabs.onDetached, chrome.tabs.onReplaced, chrome.tabs.onActivated,
-  chrome.tabGroups.onCreated, chrome.tabGroups.onUpdated, chrome.tabGroups.onMoved, chrome.tabGroups.onRemoved]) {
-  event.addListener(scheduleRefresh);
+  chrome.tabGroups?.onCreated, chrome.tabGroups?.onUpdated, chrome.tabGroups?.onMoved, chrome.tabGroups?.onRemoved]) {
+  event?.addListener(scheduleRefresh);
 }
 chrome.tabs.onRemoved.addListener((tabId, { windowId }) => {
   removalRevision++;
@@ -1283,7 +1411,7 @@ chrome.tabs.onRemoved.addListener((tabId, { windowId }) => {
 });
 chrome.tabs.onUpdated.addListener((_id, change) => {
   if (change.title !== undefined || change.url !== undefined || change.groupId !== undefined ||
-    ((selectedTabs.size || duplicatesView) && (change.pinned !== undefined || change.audible !== undefined))) scheduleRefresh();
+    change.pinned !== undefined || change.audible !== undefined) scheduleRefresh();
 });
 
 async function loadPreviewCache() {
@@ -1318,26 +1446,39 @@ async function loadPreviewCache() {
   for (const id of previewSlots.keys()) setImage(id);
 }
 
-async function initialize() {
-  connect();
-  const [settings, currentWindows, session, currentGroups] = await Promise.all([
-    chrome.storage.local.get({ [autoPreviewKey]: null, [groupingPreference]: true, [backgroundPreference]: null }),
-    browserWindows(),
-    chrome.storage.session.get({ [recentTabsKey]: [] }),
-    readNativeGroups(),
-  ]);
-  recentTabs ??= session[recentTabsKey];
+async function loadSettings() {
+  const defaults = { [autoPreviewKey]: null, [groupingPreference]: true, [backgroundPreference]: null };
+  const settings = await chrome.storage.local.get(defaults);
+  const groupingChanged = groupingEnabled !== settings[groupingPreference];
   groupingEnabled = settings[groupingPreference];
   groupSites.setAttribute('aria-checked', String(groupingEnabled));
   groupSites.disabled = false;
   applyBackgroundTint(settings[backgroundPreference]);
   backgroundColor.disabled = false;
-  applyWindows(currentWindows, currentGroups);
-  focusSearchIfIdle();
-  requestAnimationFrame(() => requestAnimationFrame(() => void loadPreviewCache().catch(console.warn)));
+  if (groupingChanged) render();
   autoEnabled = settings[autoPreviewKey] === passivePreviewSetting && await chrome.permissions.contains(websiteAccess);
   autoPreferenceLoaded = true;
   updateControls();
 }
 
-void initialize().catch(() => setNotice('无法载入总览，请关闭后重试。'));
+chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+  if (message?.type !== 'overview-source') return;
+  if (!settingsDialog.open && !moveDialog.open && !groupDialog.open && !projects.open) search.focus({ preventScroll: true });
+  if (Number.isInteger(message.windowId) && message.windowId !== sourceWindow) {
+    sourceWindow = message.windowId;
+    const url = new URL(location.href);
+    url.searchParams.set('source', sourceWindow);
+    history.replaceState(null, '', url);
+  }
+  scheduleRefresh();
+  respond(true);
+});
+
+void loadSettings().catch(console.warn);
+void chrome.storage.session.get({ [recentTabsKey]: [] }).then((session) => {
+  if (recentTabs === undefined) applyRecentTabs(session[recentTabsKey]);
+}).catch(console.warn);
+void refresh().then(() => {
+  focusSearchIfIdle();
+  requestAnimationFrame(() => requestAnimationFrame(() => void loadPreviewCache().catch(console.warn)));
+});

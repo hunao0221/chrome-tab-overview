@@ -23,3 +23,14 @@ export function previewMatches(url, capturedUrl) {
 export function browserWindows() {
   return chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
 }
+
+export async function withTimeout(request, milliseconds) {
+  let timer;
+  try {
+    return await Promise.race([request, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Chrome API request timed out')), milliseconds);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

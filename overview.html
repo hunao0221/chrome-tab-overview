@@ -26,6 +26,7 @@
       <button id="recent-tab" type="button" disabled title="先在 Chrome 里切换一次标签页"><kbd aria-hidden="true">↵</kbd><span>上个标签</span></button>
     </div>
     <div class="actions">
+      <button id="open-projects" class="control-button" type="button" aria-haspopup="dialog" aria-controls="projects-dialog">项目</button>
       <button id="open-settings" class="icon-button" type="button" aria-label="设置" aria-haspopup="dialog" aria-controls="settings" aria-expanded="false" title="设置">⚙︎</button>
       <button id="close" class="icon-button" type="button" aria-label="关闭总览" title="关闭总览">×</button>
     </div>
@@ -39,9 +40,14 @@
       <button id="clear-selection" class="control-button" type="button">取消选择</button>
       <button id="move-selected" class="control-button" type="button" aria-haspopup="dialog">移动…</button>
       <button id="group-selected" class="control-button" type="button" aria-haspopup="dialog">分组…</button>
+      <button id="save-project" class="control-button" type="button" aria-haspopup="dialog">保存为项目…</button>
       <button id="close-selected" class="control-button" type="button"></button>
     </div>
   </section>
+  <aside id="read-error" hidden>
+    <p role="status">暂时无法读取标签页。</p>
+    <button id="retry-read" class="control-button" type="button">重试</button>
+  </aside>
   <div id="overview-notice">
     <aside id="notice" hidden>
       <p id="status" role="status" aria-live="polite"></p>
@@ -51,10 +57,21 @@
       </div>
     </aside>
   </div>
+  <aside id="duplicate-recommendation" aria-labelledby="duplicate-recommendation-title" hidden>
+    <div>
+      <strong id="duplicate-recommendation-title">推荐合并</strong>
+      <p id="duplicate-recommendation-count"></p>
+    </div>
+    <div class="duplicate-recommendation-actions">
+      <button id="review-duplicates" class="control-button" type="button">查看重复标签</button>
+      <button id="merge-from-overview" class="control-button" type="button" title="保留建议项，关闭可合并的重复标签页"></button>
+    </div>
+  </aside>
   <section id="duplicates-tools" aria-labelledby="duplicates-title" hidden>
     <button id="leave-duplicates" class="duplicate-back" type="button">← 返回总览</button>
     <h2 id="duplicates-title">重复标签页</h2>
     <button id="select-duplicates" class="control-button" type="button">选择建议关闭项</button>
+    <button id="merge-duplicates" class="control-button" type="button" title="保留建议项，关闭可合并的重复标签页"></button>
   </section>
   <main id="groups" aria-label="已打开的标签页"></main>
   <p id="empty" hidden></p>
@@ -152,6 +169,67 @@
         <div class="action-buttons">
           <button id="cancel-group" class="control-button" type="button">取消</button>
           <button id="confirm-group" class="control-button" type="submit">加入</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="save-project-dialog" class="action-dialog" aria-labelledby="save-project-title">
+    <form id="save-project-form" class="action-form">
+      <h2 id="save-project-title">保存为项目</h2>
+      <label for="project-name">项目名称</label>
+      <input id="project-name" type="text" autocomplete="off" maxlength="72" required autofocus>
+      <p id="save-project-status" class="project-status" role="status"></p>
+      <div class="action-buttons">
+        <button id="cancel-save-project" class="control-button" type="button">取消</button>
+        <button id="confirm-save-project" class="control-button" type="submit">保存项目</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="projects-dialog" class="action-dialog" aria-labelledby="projects-title">
+    <header class="projects-header">
+      <button id="back-projects" class="control-button" type="button" hidden>← 返回</button>
+      <h2 id="projects-title">项目快照</h2>
+      <button id="close-projects" class="icon-button" type="button" aria-label="关闭项目快照" title="关闭项目快照" autofocus>×</button>
+    </header>
+    <div class="project-destination" role="group" aria-labelledby="project-destination-label">
+      <span id="project-destination-label">打开到</span>
+      <div class="project-destination-options">
+        <button id="project-current-window" type="button" aria-pressed="false">当前窗口</button>
+        <button id="project-new-window" type="button" aria-pressed="true">新窗口</button>
+      </div>
+    </div>
+    <p id="project-destination-note" class="project-status" hidden></p>
+    <div id="project-list" class="project-list"></div>
+    <section id="project-preview" aria-labelledby="project-preview-title" hidden>
+      <h3 id="project-preview-title" tabindex="-1"></h3>
+      <p id="project-counts"></p>
+      <div id="project-windows" class="project-windows"></div>
+    </section>
+    <footer id="project-footer" hidden>
+      <p id="restore-project-status" class="project-status" role="status"></p>
+      <button id="edit-preview-project" class="control-button" type="button">编辑</button>
+      <button id="restore-project" class="control-button" type="button">恢复到新窗口</button>
+    </footer>
+  </dialog>
+  <dialog id="edit-project-dialog" class="action-dialog" aria-labelledby="edit-project-title">
+    <form id="edit-project-form" class="action-form">
+      <h2 id="edit-project-title">编辑项目</h2>
+      <div class="project-edit-name-field">
+        <label for="edit-project-name">项目名称</label>
+        <input id="edit-project-name" type="text" autocomplete="off" maxlength="72" required autofocus>
+      </div>
+      <p id="edit-project-status" class="project-status" role="status"></p>
+      <div id="edit-project-windows" class="project-windows"></div>
+      <div id="edit-project-actions" class="project-edit-actions">
+        <button id="delete-project" class="control-button project-danger" type="button">删除项目…</button>
+        <button id="cancel-edit-project" class="control-button" type="button">取消</button>
+        <button id="confirm-edit-project" class="control-button" type="submit">保存修改</button>
+      </div>
+      <div id="confirm-delete-project" hidden>
+        <p id="delete-project-prompt" class="project-status"></p>
+        <div class="project-edit-actions">
+          <button id="cancel-delete-project" class="control-button" type="button">返回</button>
+          <button id="confirm-delete-project-button" class="control-button project-danger" type="button">确认删除</button>
         </div>
       </div>
     </form>
